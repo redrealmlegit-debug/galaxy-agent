@@ -54,7 +54,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     /** Dispatches a fast 50ms tap gesture at screen coordinates. */
     fun tapAt(x: Float, y: Float) {
-        val path = Path().apply { addCircle(x, y, 4f) }
+        val path = Path().apply { addCircle(x, y, 4f, Path.Direction.CW) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
             .build()

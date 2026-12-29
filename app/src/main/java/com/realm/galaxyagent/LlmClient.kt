@@ -1,18 +1,14 @@
 package com.realm.galaxyagent
 
 import android.content.SharedPreferences
-import android.util.JsonReader
 import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.text.isNotBlank
-import org.json.JSONArray
 import org.json.JSONObject
 
 enum class LlmMode { LOCAL, GEMINI }
@@ -20,33 +16,33 @@ enum class LlmMode { LOCAL, GEMINI }
 class LlmClient(private val prefs: SharedPreferences) {
 
     private val apiKey by lazy { prefs.getString("gemini_key", "") ?: "" }
-    private val mode by lazy { enumValueOf(prefs.getString("llm_mode", "LOCAL") ?: "LOCAL") }
+    private val mode by lazy {
+        runCatching { enumValueOf<LlmMode>(prefs.getString("llm_mode", "LOCAL") ?: "LOCAL") }
+            .getOrDefault(LlmMode.LOCAL)
+    }
     private val systemPrompt =
         "You are a UI automation assistant. Always produce output in compact JSON format: {\"action\":\"open_app|tap|type|back|home|done\",\"target\":\"\",\"x\":0,\"y\":0,\"text\":\"\"}. Do not output any other text."
 
     suspend fun ask(screenContext: String): String = withContext(Dispatchers.IO) {
-        val api = apiKey ?: return@withContext "Error: Gemini API key not set"
-        val (endpoint1, endpoint2) = when (mode) {
-            LlmMode.LOCAL -> {
-                val ep = "http://127.0.0.1:8080/v1/chat/completions"
-                (ep, ep)
-            }
+        val endpoints = when (mode) {
+            LlmMode.LOCAL -> listOf("http://127.0.0.1:8080/v1/chat/completions")
             LlmMode.GEMINI -> {
-                val ep1 = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$api"
-                val ep2 = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=$api"
-                (ep1, ep2)
+                if (apiKey.isBlank()) return@withContext "Error: Gemini API key not set"
+                listOf(
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey",
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=$apiKey"
+                )
             }
         }
+        val userPrompt = JSONObject.quote("$systemPrompt\n$screenContext")
         val body = when (mode) {
-            LlmMode.LOCAL -> """{"messages":[{"role":"system","content":"$systemPrompt"}],"model":"local"}"""
-            LlmMode.GEMINI -> """{"contents":[{"parts":[{"text":"$systemPrompt"}]}]}"""
+            LlmMode.LOCAL -> """{"messages":[{"role":"system","content":$userPrompt}],"model":"local"}"""
+            LlmMode.GEMINI -> """{"contents":[{"parts":[{"text":$userPrompt}]}]}"""
         }
 
         var lastError = ""
-        val endpoints = if (mode == LlmMode.GEMINI) listOf(endpoint1, endpoint2) else listOf(endpoint1)
         for (ep in endpoints) {
             var conn: HttpURLConnection? = null
-            var success = false
             try {
                 conn = URL(ep).openConnection() as HttpURLConnection
                 conn.connectTimeout = 30000
@@ -55,12 +51,11 @@ class LlmClient(private val prefs: SharedPreferences) {
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Accept", "application/json")
                 conn.doOutput = true
-                conn.outputStream.write(body.toByteArray())
+                conn.outputStream.use { it.write(body.toByteArray()) }
                 if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                     lastError = readStream(conn.errorStream)
                     continue
                 }
-                success = true
                 val resp = readStream(conn.inputStream)
                 return@withContext when (mode) {
                     LlmMode.LOCAL -> extractLocal(resp)
@@ -71,10 +66,8 @@ class LlmClient(private val prefs: SharedPreferences) {
             } catch (e: Exception) {
                 lastError = e.message ?: "Unknown error"
             } finally {
-                conn?.outputStream?.close()
-                conn?.inputStream?.close()
+                conn?.disconnect()
             }
-            if (success) break
         }
         "Error: $lastError"
     }
@@ -90,7 +83,7 @@ class LlmClient(private val prefs: SharedPreferences) {
             if (choices != null && choices.length() > 0) {
                 choices.getJSONObject(0)
                     .getJSONObject("message")
-                    .getString("content")
+                    .optString("content", response)
             } else response
         } catch (_: Exception) {
             response
@@ -106,7 +99,7 @@ class LlmClient(private val prefs: SharedPreferences) {
                     .getJSONObject("content")
                     .getJSONArray("parts")
                     .getJSONObject(0)
-                    .getString("text")
+                    .optString("text", response)
             } else response
         } catch (_: Exception) {
             response
