@@ -1,22 +1,5 @@
 <resources>
     <string name="app_name">GalaxyAgent</string>
-    <string name="status_disabled">Accessibility: Disabled</string>
-    <string name="status_enabled">Accessibility: Enabled</string>
-    <string name="btn_open_accessibility_settings">Open Accessibility Settings</string>
-    <string name="btn_battery_unrestricted">Set Battery to Unrestricted</string>
-    <string name="command_hint">Test command</string>
-    <string name="btn_run_test">Run Test</string>
-    <string name="log_empty">Log</string>
-    <string name="ai_model_settings">AI &amp; Model Settings</string>
-    <string name="local_mode">Local (127.0.0.1:8080)</string>
-    <string name="gemini_mode">Gemini API</string>
-    <string name="gemini_api_key_hint">Gemini API key</string>
-    <string name="model_url_label">Model URL</string>
-    <string name="btn_download_model">Download Model</string>
-    <string name="btn_import_model">Import Existing .gguf</string>
-    <string name="models_list">Models</string>
-    <string name="btn_copy_path">Copy Path</string>
-    <string name="btn_delete">Delete</string>
-    <string name="status_connected">Connected</string>
-    <string name="status_disconnected">Disabled</string>
+    <string name="accessibility_service_description">GalaxyAgent screen automation accessibility service</string>
+    <string name="tile_label">GalaxyAgent</string>
 </resources>
