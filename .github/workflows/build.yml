@@ -27,9 +27,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log || {
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log || {
             echo "===== FAILURE LOG ====="
-            cat build.log
+            tail -n 100 build.log
             exit 1
           }
 
@@ -37,4 +37,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: GalaxyAgent-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
