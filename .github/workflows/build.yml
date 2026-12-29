@@ -28,8 +28,8 @@ jobs:
           gradle assembleDebug --no-daemon 2>&1 | tee build.log
           EXIT=${PIPESTATUS[0]}
           if [ $EXIT -ne 0 ]; then
-            echo "===== FAILURE SUMMARY ====="
-            grep -E "e: |AAPT:|error:|FAILURE:|Caused by:" build.log | tail -n 60
+            echo "===== LAST 120 LINES OF BUILD.LOG ====="
+            tail -n 120 build.log
             exit $EXIT
           fi
 
