@@ -1,12 +1,9 @@
 package com.realm.galaxyagent
 
+import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
-import android.os.AsyncTask
-import android.util.Log
-import android.app.DownloadManager
 import java.io.File
-import java.io.InputStream
 import java.io.FileOutputStream
 
 class ModelManager(private val context: Context) {
@@ -31,8 +28,12 @@ class ModelManager(private val context: Context) {
 
     fun queryDownloadProgress(id: Long): Long {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        return manager.query(DownloadManager.Query().setFilterById(id)).run {
-            if (moveToFirst()) getLong(getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)) else -1L
+        return manager.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            } else {
+                -1L
+            }
         } ?: -1L
     }
 
@@ -44,15 +45,8 @@ class ModelManager(private val context: Context) {
                 }
             }
             true
-        } catch (e: Exception) {
-            Log.e("ModelManager", "Import failed", e)
+        } catch (_: Exception) {
             false
         }
     }
-
-    fun listModels(): List<File> {
-        return modelsDir.listFiles()?.filter { it.name.endsWith(".gguf") }?.toList() ?: emptyList()
-    }
-
-    fun deleteModel(file: File): Boolean = file.delete()
 }

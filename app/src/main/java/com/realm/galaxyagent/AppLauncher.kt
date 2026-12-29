@@ -24,8 +24,8 @@ class AppLauncher(private val context: Context) {
             val existing = result[label]
             when {
                 existing == null -> result[label] = pkg
-                pkg.contains("intelligence") && !existing.contains("intelligence") -> Unit
-                existing.contains("intelligence") && !pkg.contains("intelligence") -> result[label] = pkg
+                pkg.contains("intelligence") && existing?.contains("intelligence") != true -> Unit
+                existing?.contains("intelligence") == true && !pkg.contains("intelligence") -> result[label] = pkg
             }
         }
         labelCache = result
