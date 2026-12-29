@@ -1,10 +1,11 @@
 package com.realm.galaxyagent
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
 import android.os.Bundle
-import android.view.accessibility.AccessibilityGesture
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 class AgentAccessibilityService : AccessibilityService() {
@@ -17,6 +18,10 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
     }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
@@ -50,8 +55,10 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Dispatches a fast 50ms tap gesture at screen coordinates. */
     fun tapAt(x: Float, y: Float) {
         val path = Path().apply { addCircle(x, y, 4f) }
-        val gesture = AccessibilityGesture.Builder(path, 50).build()
-        instance?.dispatchGesture(gesture, null, null)
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 
     /** Focuses the active editable node and injects text via ACTION_SET_TEXT. */

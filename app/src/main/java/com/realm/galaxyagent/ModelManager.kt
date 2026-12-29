@@ -38,9 +38,9 @@ class ModelManager(private val context: Context) {
 
     fun importLocalModel(uri: Uri, targetName: String): Boolean {
         return try {
-            context.contentResolver.openInputStream(uri)?.use { is ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(File(modelsDir, targetName)).use { fos ->
-                    is.copyTo(fos)
+                    input.copyTo(fos)
                 }
             }
             true

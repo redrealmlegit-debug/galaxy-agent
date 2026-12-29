@@ -1,6 +1,6 @@
 package com.realm.galaxyagent
 
-import android.accessibilityservice.AccessibilityManager
+import android.view.accessibility.AccessibilityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.Bundle
 import android.os.PowerManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerReceiver(batteryReceiver, IntentFilter().apply { addAction(Intent.ACTION_BATTERY_CHANGED) })
+        setContent {
+            GalaxyAgentTheme {
+                GalaxyAgentScreen()
+            }
+        }
     }
 
     @Composable
@@ -164,7 +170,7 @@ class MainActivity : ComponentActivity() {
                         }
                         modelList.forEach { file ->
                             Row(modifier = Modifier.fillMaxWidth().padding(2.dp)) {
-                                Text("${file.name} (${(file.length() / 1024 / 1024).formatted("%.1f")} MB)")
+                                Text("${file.name} (${String.format("%.1f", file.length() / 1024.0 / 1024.0)} MB)")
                                 Button(onClick = { }) { Text("Copy") }
                                 Button(onClick = { }) { Text("Del") }
                             }
