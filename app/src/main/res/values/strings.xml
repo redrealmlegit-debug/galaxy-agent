@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">GalaxyAgent</string>
-    <string name="accessibility_service_description">GalaxyAgent screen automation accessibility service</string>
+    <string name="accessibility_service_description">GalaxyAgent screen automation service</string>
     <string name="tile_label">GalaxyAgent</string>
 </resources>

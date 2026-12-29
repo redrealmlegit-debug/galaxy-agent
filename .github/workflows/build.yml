@@ -25,11 +25,11 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
           EXIT=${PIPESTATUS[0]}
           if [ $EXIT -ne 0 ]; then
-            echo "===== EXACT ERROR ====="
-            grep -n -C 5 "AAPT\|error:\|ERROR:\|What went wrong\|Caused by" build.log | tail -n 80
+            echo "===== FAILURE SUMMARY ====="
+            grep -E "e: |AAPT:|error:|FAILURE:|Caused by:" build.log | tail -n 60
             exit $EXIT
           fi
 
