@@ -20,25 +20,25 @@ class ModelManager(private val context: Context) {
 
     fun downloadModel(url: String, fileName: String) {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val request = DownloadManager.Request(android.net.Uri.parse(url)).apply {
+        val request = DownloadManager.Request(Uri.parse(url)).apply {
             setTitle("Downloading Model")
             setDescription("Downloading .gguf model")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
-            setDestinationUri(android.net.Uri.parse("file://${modelsDir.path}/$fileName"))
+            setDestinationUri(Uri.parse("file://${modelsDir.path}/$fileName"))
         }
         manager.enqueue(request)
     }
 
     fun queryDownloadProgress(id: Long): Long {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        return manager?.query(DownloadManager.Query().setFilterById(id))?.run {
+        return manager.query(DownloadManager.Query().setFilterById(id)).run {
             if (moveToFirst()) getLong(getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)) else -1L
         } ?: -1L
     }
 
     fun importLocalModel(uri: Uri, targetName: String): Boolean {
         return try {
-            contentResolver.openInputStream(uri)?.use { is ->
+            context.contentResolver.openInputStream(uri)?.use { is ->
                 FileOutputStream(File(modelsDir, targetName)).use { fos ->
                     is.copyTo(fos)
                 }

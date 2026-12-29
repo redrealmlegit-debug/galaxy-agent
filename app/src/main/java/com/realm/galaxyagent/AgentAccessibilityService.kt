@@ -11,7 +11,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     companion object {
         /** Current service instance while connected, null otherwise. */
-        @Volatile var instance: AgentAccessibilityService? = null
+        var instance: AgentAccessibilityService? = null
     }
 
     override fun onServiceConnected() {

@@ -1,17 +1,25 @@
 package com.realm.galaxyagent
 
+import android.content.SharedPreferences
+import android.util.JsonReader
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.text.isNotBlank
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class LlmMode { LOCAL, GEMINI }
 
-class LlmClient(private val prefs: android.content.SharedPreferences) {
+class LlmClient(private val prefs: SharedPreferences) {
 
-    private val apiKey by lazy { prefs.getString("gemini_key", "") }
+    private val apiKey by lazy { prefs.getString("gemini_key", "") ?: "" }
     private val mode by lazy { enumValueOf(prefs.getString("llm_mode", "LOCAL") ?: "LOCAL") }
     private val systemPrompt =
         "You are a UI automation assistant. Always produce output in compact JSON format: {\"action\":\"open_app|tap|type|back|home|done\",\"target\":\"\",\"x\":0,\"y\":0,\"text\":\"\"}. Do not output any other text."
@@ -47,14 +55,14 @@ class LlmClient(private val prefs: android.content.SharedPreferences) {
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Accept", "application/json")
                 conn.doOutput = true
-                conn.outputStream.write(body.toByte())
+                conn.outputStream.write(body.toByteArray())
                 if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                     lastError = readStream(conn.errorStream)
                     continue
                 }
                 success = true
                 val resp = readStream(conn.inputStream)
-                return when (mode) {
+                return@withContext when (mode) {
                     LlmMode.LOCAL -> extractLocal(resp)
                     LlmMode.GEMINI -> extractGemini(resp)
                 }
@@ -63,54 +71,45 @@ class LlmClient(private val prefs: android.content.SharedPreferences) {
             } catch (e: Exception) {
                 lastError = e.message ?: "Unknown error"
             } finally {
-                conn?.outputStream.closeQuietly()
-                conn?.inputStream.closeQuietly()
+                conn?.outputStream?.close()
+                conn?.inputStream?.close()
             }
             if (success) break
         }
         "Error: $lastError"
     }
 
-    private fun readStream(ist: java.io.InputStream?): String {
+    private fun readStream(ist: InputStream?): String {
         return ist?.use { BufferedReader(InputStreamReader(it)).readText() } ?: ""
     }
 
-    private fun closeQuietly(stream: java.io.Closeable?) {
-        stream?.close()
-    }
-
     private fun extractLocal(response: String): String {
-        try {
-            val json = android.util.JsonParser.parseString(response) as android.util.JsonObject
-            val choices = json.getAsJsonArray("choices")
-            if (choices != null && choices.size > 0) {
-                val content = choices[0]
-                    .getAsJsonObject("message")
-                    .getAsJsonObject("content")
-                    .getAsString
-                return content
-            }
+        return try {
+            val json = JSONObject(response)
+            val choices = json.optJSONArray("choices")
+            if (choices != null && choices.length() > 0) {
+                choices.getJSONObject(0)
+                    .getJSONObject("message")
+                    .getString("content")
+            } else response
         } catch (_: Exception) {
-            // ignore
+            response
         }
-        return response
     }
 
     private fun extractGemini(response: String): String {
-        try {
-            val json = android.util.JsonParser.parseString(response) as android.util.JsonObject
-            val candidates = json.getAsJsonArray("candidates")
-            if (candidates != null && candidates.size > 0) {
-                val text = candidates[0]
-                    .getAsJsonObject("content")
-                    .getAsJsonArray("parts")[0]
-                    .getAsJsonObject("text")
-                    .getAsString
-                return text
-            }
+        return try {
+            val json = JSONObject(response)
+            val candidates = json.optJSONArray("candidates")
+            if (candidates != null && candidates.length() > 0) {
+                candidates.getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+            } else response
         } catch (_: Exception) {
-            // ignore
+            response
         }
-        return response
     }
 }
