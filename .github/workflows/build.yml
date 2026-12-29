@@ -17,10 +17,21 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: gradle
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          EXIT=${PIPESTATUS[0]}
+          if [ $EXIT -ne 0 ]; then
+            echo "===== EXACT ERROR ====="
+            grep -n -C 5 "AAPT\|error:\|ERROR:\|What went wrong\|Caused by" build.log | tail -n 80
+            exit $EXIT
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
