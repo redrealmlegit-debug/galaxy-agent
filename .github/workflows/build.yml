@@ -24,14 +24,14 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Debug APK
+        shell: bash
         run: |
-          gradle assembleDebug --no-daemon 2>&1 | tee build.log
-          EXIT=${PIPESTATUS[0]}
-          if [ $EXIT -ne 0 ]; then
-            echo "===== FULL BUILD LOG ====="
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log || {
+            echo "===== FAILURE LOG ====="
             cat build.log
-            exit $EXIT
-          fi
+            exit 1
+          }
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
