@@ -38,6 +38,8 @@ class AppLauncher(private val context: Context) {
             "spotify" to "com.spotify.music",
             "camera" to "com.sec.android.app.camera",
             "gallery" to "com.sec.android.gallery3d",
+            "samsung gallery" to "com.sec.android.gallery3d",
+            "photos" to "com.google.android.apps.photos",
             "files" to "com.sec.android.app.myfiles",
             "calculator" to "com.sec.android.app.popupcalculator",
             "clock" to "com.sec.android.app.clockpackage",
@@ -47,7 +49,12 @@ class AppLauncher(private val context: Context) {
             "messages" to "com.samsung.android.messaging",
             "poweramp" to "com.maxmpz.audioplayer",
             "music" to "com.maxmpz.audioplayer",
-            "vidmate" to "com.nemo.vidmate"
+            "vidmate" to "com.nemo.vidmate",
+            "modes" to "com.samsung.android.app.routines",
+            "routines" to "com.samsung.android.app.routines",
+            "modes and routines" to "com.samsung.android.app.routines",
+            "bixby routines" to "com.samsung.android.app.routines",
+            "subway surfers" to "com.kiloo.subwaysurf"
         )
 
         private val SETTINGS_ACTIONS = mapOf(
@@ -125,6 +132,20 @@ class AppLauncher(private val context: Context) {
         PACKAGE_ALIASES[lower]?.let { aliasPkg ->
             val aliasLaunch = tryLaunchPackage(aliasPkg, query)
             if (aliasLaunch.success) return aliasLaunch
+        }
+
+        if (lower == "gallery" || lower == "samsung gallery") {
+            val catIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_APP_GALLERY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(catIntent)
+                Log.i(TAG, "Opened Gallery via CATEGORY_APP_GALLERY")
+                return AppLaunchResult(true, "Opened Gallery")
+            } catch (_: Exception) {
+                // Fall through to filtered package cache.
+            }
         }
 
         val firstAttempt = resolvePackageFromCache(query, buildCache(forceRefresh = false))
@@ -246,18 +267,61 @@ class AppLauncher(private val context: Context) {
 
     private fun resolvePackageFromCache(query: String, cache: Map<String, String>): Pair<String, String>? {
         val lower = query.lowercase()
-        cache.entries.firstOrNull { it.key.equals(query, ignoreCase = true) }?.let {
+        val wantsAssistantOrWidget = lower.contains("gemini") || lower.contains("bard") || lower.contains("bixby") || lower.contains("widget") || lower.contains("google")
+        val filtered = if (wantsAssistantOrWidget) {
+            cache.entries.toList()
+        } else {
+            cache.entries.filter { (_, pkg) ->
+                val p = pkg.lowercase()
+                !p.contains("bard") && !p.contains("gemini") && !p.contains("widget") &&
+                    !p.contains("intelligence") && !p.contains("googlequicksearchbox")
+            }.ifEmpty { cache.entries.toList() }
+        }
+        filtered.firstOrNull { it.key.equals(query, ignoreCase = true) }?.let {
             return it.key to it.value
         }
-        cache.entries
+        filtered
             .filter { it.key.lowercase().startsWith(lower) }
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
-        cache.entries
+        filtered
             .filter { it.key.contains(query, ignoreCase = true) }
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
         return null
+    }
+
+    /** Opens Samsung Modes and Routines directly. */
+    fun openModesAndRoutines(): AppLaunchResult {
+        val pkg = "com.samsung.android.app.routines"
+        val res = tryLaunchPackage(pkg, "Modes and Routines")
+        if (res.success) return res
+        return openSettingsScreen("settings")
+    }
+
+    /** Opens Mobile Networks / Connections settings so mobile data toggle can be flipped cleanly. */
+    fun openMobileDataSettings(): AppLaunchResult {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName("com.android.settings", "com.android.settings.Settings\$MobileNetworkListActivity")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent().apply {
+                component = ComponentName("com.android.settings", "com.samsung.android.settings.connection.ConnectionsSettingsActivity")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                return AppLaunchResult(true, "Opened Mobile Data settings")
+            } catch (_: Exception) {
+            }
+        }
+        return AppLaunchResult(false, "Could not open Mobile Data settings")
     }
 
     private fun tryLaunchPackage(pkg: String, displayLabel: String): AppLaunchResult {

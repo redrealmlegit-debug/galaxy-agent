@@ -51,6 +51,9 @@ class OverlayService : Service() {
         const val ACTION_START_WAKE = "com.realm.galaxyagent.START_WAKE"
         const val ACTION_STOP_WAKE = "com.realm.galaxyagent.STOP_WAKE"
         const val ACTION_VOICE_ONCE = "com.realm.galaxyagent.VOICE_ONCE"
+        const val ACTION_RUN_EXTERNAL_TASK = "com.realm.galaxyagent.RUN_EXTERNAL_TASK"
+        const val ACTION_START_GAME_MODE = "com.realm.galaxyagent.START_GAME_MODE"
+        const val ACTION_STOP_GAME_MODE = "com.realm.galaxyagent.STOP_GAME_MODE"
         const val ACTION_STOP_ALL = "com.realm.galaxyagent.STOP_ALL"
 
         fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -79,6 +82,31 @@ class OverlayService : Service() {
             startServiceCompat(context, Intent(context, OverlayService::class.java).apply { action = ACTION_VOICE_ONCE })
         }
 
+        fun runTaskFromExternal(context: Context, command: String, autoMobileData: Boolean) {
+            startServiceCompat(
+                context,
+                Intent(context, OverlayService::class.java).apply {
+                    action = ACTION_RUN_EXTERNAL_TASK
+                    putExtra("command", command)
+                    putExtra("auto_data", autoMobileData)
+                }
+            )
+        }
+
+        fun startGameMode(context: Context, hint: String = "") {
+            startServiceCompat(
+                context,
+                Intent(context, OverlayService::class.java).apply {
+                    action = ACTION_START_GAME_MODE
+                    putExtra("hint", hint)
+                }
+            )
+        }
+
+        fun stopGameMode(context: Context) {
+            context.startService(Intent(context, OverlayService::class.java).apply { action = ACTION_STOP_GAME_MODE })
+        }
+
         fun stopAll(context: Context) {
             context.startService(Intent(context, OverlayService::class.java).apply { action = ACTION_STOP_ALL })
         }
@@ -104,12 +132,14 @@ class OverlayService : Service() {
 
     private var stateCollectorJob: Job? = null
     private var liveLoopJob: Job? = null
+    private var gameModeJob: Job? = null
     private var autoClearJob: Job? = null
     private var lastScreenHash: Int = 0
     private val recentConversationTurns = mutableListOf<String>()
 
     private lateinit var llmClient: LlmClient
     private lateinit var executor: AgentExecutor
+    private lateinit var gameController: GameModeController
     private lateinit var wakeWordManager: WakeWordManager
     private lateinit var voiceResponder: LiveVoiceResponder
 
@@ -120,6 +150,7 @@ class OverlayService : Service() {
         val prefs = getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
         llmClient = LlmClient(applicationContext, prefs)
         executor = AgentExecutor(applicationContext, AppLauncher(applicationContext), llmClient)
+        gameController = GameModeController(llmClient, executor)
         voiceResponder = LiveVoiceResponder(applicationContext) { speaking ->
             if (speaking) {
                 wakeWordManager.pauseForSpeaking()
@@ -203,9 +234,56 @@ class OverlayService : Service() {
                 ensureOverlaysAttached()
                 wakeWordManager.triggerSingleCommandCapture()
             }
+            ACTION_RUN_EXTERNAL_TASK -> {
+                ensureOverlaysAttached()
+                val cmd = intent.getStringExtra("command")?.trim().orEmpty()
+                val autoData = intent.getBooleanExtra("auto_data", false)
+                if (cmd.isNotEmpty()) {
+                    serviceScope.launch {
+                        if (autoData) {
+                            AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Turning on Mobile Data...")
+                            executor.runQuickAction("mobile_data") { Log.i(TAG, it) }
+                            delay(2500L)
+                        }
+                        val mode = llmClient.getSavedMode()
+                        executor.runCommand(
+                            rawCommand = cmd,
+                            mode = mode,
+                            apiKey = llmClient.getApiKey(mode),
+                            endpoint = llmClient.getEndpoint(mode),
+                            model = llmClient.getModel(mode),
+                            useVision = llmClient.getSavedUseVision(),
+                            unlimitedSteps = llmClient.getSavedUnlimitedSteps(),
+                            onLog = { Log.i(TAG, it) }
+                        )
+                    }
+                }
+            }
+            ACTION_START_GAME_MODE -> {
+                ensureOverlaysAttached()
+                val hint = intent.getStringExtra("hint").orEmpty()
+                val strategy = if (llmClient.getSavedGameUseAi()) GameModeStrategy.AI_VISION else GameModeStrategy.TURBO_REFLEX
+                gameModeJob?.cancel()
+                gameModeJob = serviceScope.launch {
+                    gameController.runLoop(
+                        strategy = strategy,
+                        intervalMs = llmClient.getSavedGameIntervalMs(),
+                        gameHint = hint,
+                        onLog = { Log.i(TAG, it) }
+                    )
+                }
+                updateNotification("Game Mode (${strategy.label}) running")
+            }
+            ACTION_STOP_GAME_MODE -> {
+                AgentStateBus.requestStop()
+                gameModeJob?.cancel()
+                gameModeJob = null
+                updateNotification("Game Mode stopped")
+            }
             ACTION_STOP_ALL -> {
                 AgentStateBus.requestStop()
                 AgentStateBus.clearAnnotations()
+                gameModeJob?.cancel()
                 voiceResponder.stopSpeaking()
                 wakeWordManager.stop()
                 stopLiveLoop()
@@ -224,6 +302,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         autoClearJob?.cancel()
+        gameModeJob?.cancel()
         stopLiveLoop()
         voiceResponder.shutdown()
         wakeWordManager.destroy()

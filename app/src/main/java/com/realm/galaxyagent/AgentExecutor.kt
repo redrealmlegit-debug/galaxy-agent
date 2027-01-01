@@ -24,7 +24,9 @@ data class AgentAction(
     val y: Float = 0f,
     val x2: Float = 0f,
     val y2: Float = 0f,
+    val holdMs: Long = 550L,
     val durationMs: Long = 300L,
+    val points: List<Pair<Float, Float>> = emptyList(),
     val reason: String = ""
 )
 
@@ -106,7 +108,10 @@ class AgentExecutor(
     companion object {
         private const val TAG = "GalaxyAgentExec"
         private const val MAX_STEPS = 60
-        private val VISION_PRIORITY_PACKAGES = listOf("vidmate", "youtube", "tiktok", "instagram", "facebook", "chrome", "browser", "webview")
+        private val VISION_PRIORITY_PACKAGES = listOf(
+            "vidmate", "youtube", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
+            "gallery", "photos", "camera", "pdf", "files", "myfiles", "subway", "surfer", "game", "farmer"
+        )
     }
 
     private val executionLock = Mutex()
@@ -121,6 +126,7 @@ class AgentExecutor(
         endpoint: String,
         model: String,
         useVision: Boolean,
+        unlimitedSteps: Boolean = llmClient.getSavedUnlimitedSteps(),
         onLog: (String) -> Unit
     ): ExecutionResult {
         val command = rawCommand.trim()
@@ -172,13 +178,16 @@ class AgentExecutor(
                 }
             }
 
+            val limitLabel = if (unlimitedSteps) "∞" else "$MAX_STEPS"
             val backendDesc = "${mode.displayName} ($model${if (mode.supportsVision && useVision) " + Vision" else ""})"
-            onLog("Multi-step run (max $MAX_STEPS steps): \"$command\" via $backendDesc")
+            onLog("Multi-step run (max $limitLabel steps): \"$command\" via $backendDesc")
 
             val history = mutableListOf<String>()
             var lastLlmError = ""
+            var step = 0
 
-            for (step in 1..MAX_STEPS) {
+            while (unlimitedSteps || step < MAX_STEPS) {
+                step++
                 if (AgentStateBus.stopFlag.get()) {
                     val stopped = ExecutionResult(false, "Stopped by user at step $step")
                     onLog(stopped.summary)
@@ -195,7 +204,7 @@ class AgentExecutor(
                     ""
                 }
 
-                val isSparseOrVideo = activePkg.isNotBlank() && VISION_PRIORITY_PACKAGES.any { activePkg.contains(it) } ||
+                val isSparseOrVideo = (activePkg.isNotBlank() && VISION_PRIORITY_PACKAGES.any { activePkg.contains(it) }) ||
                     screenContext.lines().count { it.isNotBlank() } < 8
                 val shouldCaptureScreenshot = svc != null && mode.supportsVision && (useVision || isSparseOrVideo)
                 val screenshot = if (shouldCaptureScreenshot) {
@@ -205,12 +214,12 @@ class AgentExecutor(
                     withContext(Dispatchers.IO) { svc?.takeScreenshotBase64(maxWidth = 840, quality = 65) }
                 } else null
 
-                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$MAX_STEPS: thinking...")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$limitLabel: thinking...")
 
                 val llmResult = llmClient.askNextStep(
                     goal = command,
                     stepNumber = step,
-                    maxSteps = MAX_STEPS,
+                    maxSteps = if (unlimitedSteps) 9999 else MAX_STEPS,
                     history = history,
                     screenContext = screenContext,
                     screenshotBase64 = screenshot,
@@ -451,6 +460,7 @@ class AgentExecutor(
                 ExecutionResult(res.success, res.message)
             }
             "toggle_setting", "toggle" -> executeToggleSetting(action.target, action.state, onLog)
+            "mobile_data" -> executeToggleSetting("mobile_data", "on", onLog)
             "play_music", "music", "play" -> {
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Playing in Poweramp...")
                 val res = withContext(Dispatchers.Main) { appLauncher.playMusicInPoweramp(action.target.ifBlank { action.text }) }
@@ -539,6 +549,18 @@ class AgentExecutor(
                 val svc = requireService() ?: return missingServiceResult("swipe")
                 val ok = svc.swipe(action.x, action.y, action.x2, action.y2, action.durationMs)
                 val msg = if (ok) "Swiped" else "Swipe gesture failed"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "drag", "drag_select", "bulk_select" -> {
+                val svc = requireService() ?: return missingServiceResult("drag")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Dragging to select...")
+                val ok = if (action.points.size >= 2) {
+                    svc.dragWaypoints(action.points, holdMs = action.holdMs, segmentMs = action.durationMs.coerceIn(180L, 1200L))
+                } else {
+                    svc.drag(action.x, action.y, action.x2, action.y2, holdMs = action.holdMs, moveMs = action.durationMs.coerceIn(220L, 1500L))
+                }
+                val msg = if (ok) "Drag selection completed" else "Drag gesture failed"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
@@ -679,6 +701,11 @@ class AgentExecutor(
                 listOf("Mobile Hotspot", "Portable hotspot", "Wi-Fi hotspot", "Wi-Fi Hotspot", "Hotspot"),
                 "Mobile Hotspot"
             )
+            target.contains("data") || target.contains("mobile_data") -> Triple(
+                { appLauncher.openMobileDataSettings() },
+                listOf("Mobile data", "Use mobile data", "Data usage", "SIM data"),
+                "Mobile Data"
+            )
             target.contains("wifi") || target.contains("wi-fi") -> Triple(
                 { appLauncher.openSettingsScreen("wifi") },
                 listOf("Wi-Fi", "WiFi", "Use Wi-Fi"),
@@ -810,6 +837,18 @@ class AgentExecutor(
     private fun parseActionObj(obj: JSONObject): AgentAction? {
         val action = obj.optString("action", "").trim()
         if (action.isEmpty()) return null
+        val pts = mutableListOf<Pair<Float, Float>>()
+        val ptsArr = obj.optJSONArray("points")
+        if (ptsArr != null) {
+            for (i in 0 until ptsArr.length()) {
+                val p = ptsArr.optJSONArray(i) ?: continue
+                if (p.length() >= 2) {
+                    val px = p.optDouble(0, Double.NaN)
+                    val py = p.optDouble(1, Double.NaN)
+                    if (px.isFinite() && py.isFinite()) pts.add(px.toFloat() to py.toFloat())
+                }
+            }
+        }
         return AgentAction(
             action = action,
             target = obj.optString("target", "").trim(),
@@ -820,7 +859,9 @@ class AgentExecutor(
             y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
             x2 = obj.optDouble("x2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
             y2 = obj.optDouble("y2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            holdMs = obj.optLong("hold_ms", 550L),
             durationMs = obj.optLong("duration_ms", 300L),
+            points = pts,
             reason = obj.optString("reason", "").trim()
         )
     }
@@ -863,6 +904,7 @@ class AgentExecutor(
         }
         val target = when {
             lower.contains("hotspot") || lower.contains("tether") -> "hotspot"
+            lower.contains("mobile data") || lower.contains("cellular data") || lower.endsWith(" data") -> "mobile_data"
             lower.contains("flash") || lower.contains("torch") -> "flashlight"
             lower.contains("wifi") || lower.contains("wi-fi") -> "wifi"
             lower.contains("bluetooth") -> "bluetooth"

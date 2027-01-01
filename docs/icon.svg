@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#02040A"/>
+      <stop offset="52%" stop-color="#0A0F24"/>
+      <stop offset="100%" stop-color="#150A2B"/>
+    </linearGradient>
+    <radialGradient id="cyanGlow" cx="28" cy="28" r="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#00E5FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetGlow" cx="82" cy="82" r="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="20" y1="64" x2="88" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF"/>
+      <stop offset="50%" stop-color="#64FFDA"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="star" x1="32" y1="32" x2="76" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#00E5FF"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="108" height="108" rx="24" ry="24"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg)"/>
+    <circle cx="28" cy="28" r="36" fill="url(#cyanGlow)"/>
+    <circle cx="82" cy="82" r="42" fill="url(#violetGlow)"/>
+    <circle cx="54" cy="54" r="31" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.33" stroke-width="1.2"/>
+    <path d="M21,62 C25,44 79,30 87,46 C93,58 43,78 21,62 Z" fill="none" stroke="url(#ring)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M54,30 C56,46 62,52 78,54 C62,56 56,62 54,78 C52,62 46,56 30,54 C46,52 52,46 54,30 Z" fill="url(#star)"/>
+    <circle cx="78" cy="36" r="3.6" fill="#64FFDA"/>
+    <circle cx="78" cy="36" r="1.6" fill="#FFFFFF"/>
+    <circle cx="54" cy="54" r="4.2" fill="#FFFFFF"/>
+  </g>
+</svg>

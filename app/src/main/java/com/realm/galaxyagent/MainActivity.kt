@@ -1,6 +1,7 @@
 package com.realm.galaxyagent
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -206,6 +207,7 @@ class MainActivity : ComponentActivity() {
         val executor = remember { AgentExecutor(context.applicationContext, appLauncher, llmClient) }
         val modelManager = remember { ModelManager(context.applicationContext) }
         val appUpdater = remember { AppUpdater(context.applicationContext, prefs) }
+        val taskScheduler = remember { TaskScheduler(context.applicationContext) }
 
         var activeTab by remember { mutableStateOf(AppTab.HOME) }
         val recommendedLightweight = remember { isLightweightGlassRecommended(context) }
@@ -232,6 +234,16 @@ class MainActivity : ComponentActivity() {
 
         var useVision by remember { mutableStateOf(llmClient.getSavedUseVision()) }
         var showActionPill by remember { mutableStateOf(llmClient.getSavedShowActionPill()) }
+        var unlimitedSteps by remember { mutableStateOf(llmClient.getSavedUnlimitedSteps()) }
+        var gameUseAi by remember { mutableStateOf(llmClient.getSavedGameUseAi()) }
+        var gameIntervalMs by remember { mutableStateOf(llmClient.getSavedGameIntervalMs()) }
+        var gameHint by remember { mutableStateOf("") }
+        var scheduledTasks by remember { mutableStateOf(taskScheduler.listTasks()) }
+        var schedCmd by remember { mutableStateOf("") }
+        var schedHour by remember { mutableIntStateOf(9) }
+        var schedMinute by remember { mutableIntStateOf(0) }
+        var schedAutoData by remember { mutableStateOf(true) }
+        var schedRepeatDaily by remember { mutableStateOf(false) }
         var liveIntervalSec by remember { mutableIntStateOf(llmClient.getSavedLiveIntervalSec()) }
         var liveAutoAct by remember { mutableStateOf(llmClient.getSavedLiveAutoAct()) }
         var liveGoal by remember { mutableStateOf(llmClient.getSavedLiveGoal()) }
@@ -265,6 +277,7 @@ class MainActivity : ComponentActivity() {
                 .isIgnoringBatteryOptimizations(context.packageName)
         }
         val canInstallApk = remember(resumeTick) { appUpdater.canInstall() }
+        val canExactAlarm = remember(resumeTick) { taskScheduler.canScheduleExact() }
 
         var pendingLiveStartAfterMic by remember { mutableStateOf(false) }
 
@@ -348,6 +361,9 @@ class MainActivity : ComponentActivity() {
                 .putString(LlmClient.PREF_MODEL_URL, modelUrl.trim())
                 .putBoolean(LlmClient.PREF_USE_VISION, useVision)
                 .putBoolean(LlmClient.PREF_SHOW_ACTION_PILL, showActionPill)
+                .putBoolean(LlmClient.PREF_UNLIMITED_STEPS, unlimitedSteps)
+                .putBoolean(LlmClient.PREF_GAME_USE_AI, gameUseAi)
+                .putLong(LlmClient.PREF_GAME_INTERVAL_MS, gameIntervalMs)
                 .putInt(LlmClient.PREF_LIVE_INTERVAL_SEC, liveIntervalSec)
                 .putBoolean(LlmClient.PREF_LIVE_AUTO_ACT, liveAutoAct)
                 .putString(LlmClient.PREF_LIVE_GOAL, liveGoal.trim())
@@ -417,6 +433,7 @@ class MainActivity : ComponentActivity() {
                         endpoint = currentEndpoint(llmMode),
                         model = currentModel(llmMode),
                         useVision = useVision,
+                        unlimitedSteps = unlimitedSteps,
                         onLog = { line ->
                             scope.launch(Dispatchers.Main) { appendLog(line) }
                         }
@@ -629,7 +646,7 @@ class MainActivity : ComponentActivity() {
                                         text = when {
                                             busState.isLiveActive -> "Live Voice & Vision"
                                             busState.isWakeActive -> "Listening: \"Hey Galaxy\""
-                                            busState.isRunning -> "Executing Task (max 60 steps)"
+                                            busState.isRunning -> if (unlimitedSteps) "Executing Task (∞ steps)" else "Executing Task (max 60 steps)"
                                             accConnected -> "${llmMode.displayName} • Ready"
                                             else -> "Setup in Settings"
                                         },
@@ -668,6 +685,9 @@ class MainActivity : ComponentActivity() {
                                 )
                                 FrostedStatusChip(if (overlayAllowed) "Overlay ON" else "Overlay OFF", if (overlayAllowed) FrostedTokens.CyanAccent else FrostedTokens.AmberAccent)
                                 FrostedStatusChip("${llmMode.displayName}${if (llmMode.supportsVision && useVision) " Vision" else ""}", FrostedTokens.VioletAccent)
+                                if (unlimitedSteps) {
+                                    FrostedStatusChip("∞ Steps", FrostedTokens.MintAccent)
+                                }
                                 FrostedStatusChip("v${appUpdater.installedVersionName()}", FrostedTokens.MintAccent)
                             }
 
@@ -795,18 +815,101 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            // Game Mode Card
+                            val gameActive = busState.isRunning && busState.message.startsWith("Game")
+                            FrostedSurfaceCard(
+                                accentColor = if (gameActive) FrostedTokens.GreenAccent else FrostedTokens.VioletAccent,
+                                lightweight = lightweightGlass,
+                                revealIndex = 2
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Game Mode", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Continuous grind & auto-retry (Subway Surfers, idle games)", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (gameActive) FrostedTokens.RedAccent else FrostedTokens.GreenAccent,
+                                            contentColor = if (gameActive) Color.White else Color.Black
+                                        ),
+                                        onClick = {
+                                            ensureNotifPermission()
+                                            saveSettings(false)
+                                            if (gameActive) {
+                                                OverlayService.stopGameMode(context)
+                                                appendLog("Stopping Game Mode...")
+                                            } else {
+                                                OverlayService.startGameMode(context, gameHint.trim())
+                                                appendLog("Started Game Mode (${if (gameUseAi) "AI Vision" else "Turbo Reflex"}, ${gameIntervalMs}ms)")
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (gameActive) "Stop Game" else "Start Game", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(
+                                        selected = !gameUseAi,
+                                        onClick = { gameUseAi = false; saveSettings(false) },
+                                        label = { Text("Turbo Reflex", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f),
+                                            selectedLabelColor = FrostedTokens.CyanAccent,
+                                            labelColor = FrostedTokens.TextMuted
+                                        )
+                                    )
+                                    FilterChip(
+                                        selected = gameUseAi,
+                                        onClick = { gameUseAi = true; saveSettings(false) },
+                                        label = { Text("AI Vision", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = FrostedTokens.VioletAccent.copy(alpha = 0.25f),
+                                            selectedLabelColor = FrostedTokens.VioletAccent,
+                                            labelColor = FrostedTokens.TextMuted
+                                        )
+                                    )
+                                    listOf(350L, 550L, 1000L, 2000L).forEach { ms ->
+                                        FilterChip(
+                                            selected = gameIntervalMs == ms,
+                                            onClick = { gameIntervalMs = ms; saveSettings(false) },
+                                            label = { Text("${ms}ms", fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = FrostedTokens.MintAccent.copy(alpha = 0.25f),
+                                                selectedLabelColor = FrostedTokens.MintAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = gameHint,
+                                    onValueChange = { gameHint = it },
+                                    label = { Text("Game name / goal (optional for AI Vision)") },
+                                    placeholder = { Text("e.g. Subway Surfers, The Farmer Was Replaced") },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
                             // Quick Presets Card
-                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 2) {
+                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FrostedPill("Play Music") { commandInput = "play music"; executeCommand("play music") }
+                                    FrostedPill("Gallery") { commandInput = "open Gallery"; executeCommand("open Gallery") }
+                                    FrostedPill("Subway") { commandInput = "open Subway Surfers"; executeCommand("open Subway Surfers") }
+                                    FrostedPill("Data ON") { executeCommand("turn on mobile data") }
+                                    FrostedPill("Routines") { commandInput = "open modes and routines"; executeCommand("open modes and routines") }
                                     FrostedPill("YouTube") { commandInput = "open YouTube"; executeCommand("open YouTube") }
                                     FrostedPill("VidMate") { commandInput = "open VidMate"; executeCommand("open VidMate") }
                                     FrostedPill("Hotspot ON") { executeCommand("turn on mobile hotspot") }
                                     FrostedPill("Hotspot OFF") { executeCommand("turn off mobile hotspot") }
                                     FrostedPill("Flash") { executeCommand("toggle flashlight") }
                                     FrostedPill("Gallery PDF") {
-                                        commandInput = "Open Samsung Gallery, go to Camera, select top 4 photos in reverse order using long press on 4th then tap 3rd 2nd 1st, create PDF, open three-dot More menu to Share, and send to realm airtel on WhatsApp"
+                                        commandInput = "Open Samsung Gallery, go to Camera, select top 4 photos in reverse order using long press or drag, create PDF, open three-dot More menu to Share, and send to realm airtel on WhatsApp"
                                     }
                                     FrostedPill("Demo Arrow") {
                                         if (!overlayAllowed) openOverlayPermission()
@@ -982,7 +1085,8 @@ class MainActivity : ComponentActivity() {
                             // Vision, Live, Overlay & Display Card
                             FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 2) {
                                 Text("Vision, Live & Visuals", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate / sparse screens", useVision) { useVision = it; saveSettings(false) }
+                                SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate, Gallery & sparse screens", useVision) { useVision = it; saveSettings(false) }
+                                SettingSwitchRow("Unlimited Steps Mode", "No 60-step cap — play games or run endless loops until Stop", unlimitedSteps) { unlimitedSteps = it; saveSettings(false) }
                                 SettingSwitchRow("Show On-Screen Action / Fill Pill", "Shows active step & text fills over other apps", showActionPill) { showActionPill = it; saveSettings(false) }
                                 SettingSwitchRow("Auto-Act in Live Mode", "Executes actions toward your Live Goal", liveAutoAct) { liveAutoAct = it; saveSettings(false) }
                                 SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Reduces blur for extra FPS/battery", lightweightGlass) { lightweightGlass = it; saveSettings(false) }
@@ -1000,8 +1104,122 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            // Scheduled Tasks Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                Text("Scheduled Tasks", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Runs tasks automatically at a chosen time, optionally turning on mobile data first.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                OutlinedTextField(
+                                    value = schedCmd,
+                                    onValueChange = { schedCmd = it },
+                                    label = { Text("Task command to schedule") },
+                                    placeholder = { Text("e.g. open WhatsApp and check messages") },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FrostedButton(
+                                        String.format(Locale.US, "Time: %02d:%02d", schedHour, schedMinute),
+                                        Modifier.weight(1f)
+                                    ) {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, h, m ->
+                                                schedHour = h
+                                                schedMinute = m
+                                            },
+                                            schedHour,
+                                            schedMinute,
+                                            true
+                                        ).show()
+                                    }
+                                    Button(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.MintAccent, contentColor = Color.Black),
+                                        onClick = {
+                                            val cmd = schedCmd.trim()
+                                            if (cmd.isEmpty()) {
+                                                Toast.makeText(context, "Enter a task command first", Toast.LENGTH_SHORT).show()
+                                                return@Button
+                                            }
+                                            ensureNotifPermission()
+                                            val added = taskScheduler.addTask(cmd, schedHour, schedMinute, schedAutoData, schedRepeatDaily)
+                                            scheduledTasks = taskScheduler.listTasks()
+                                            schedCmd = ""
+                                            appendLog("Scheduled #${added.id} at ${added.formattedTime()} (autoData=$schedAutoData, daily=$schedRepeatDaily): ${added.command}")
+                                            Toast.makeText(context, "Scheduled for ${added.formattedTime()}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) { Text("Schedule Task", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                }
+                                SettingSwitchRow("Auto Turn On Mobile Data", "Turns on mobile data before executing the task", schedAutoData) { schedAutoData = it }
+                                SettingSwitchRow("Repeat Daily", "Reschedules automatically for the next day", schedRepeatDaily) { schedRepeatDaily = it }
+                                if (!canExactAlarm) {
+                                    OutlinedButton(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), onClick = { taskScheduler.openExactAlarmSettings() }) {
+                                        Text("Allow Exact Alarms for On-Time Tasks", color = FrostedTokens.AmberAccent, fontSize = 11.sp)
+                                    }
+                                }
+                                if (scheduledTasks.isEmpty()) {
+                                    Text("No scheduled tasks yet.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                } else {
+                                    scheduledTasks.forEach { task ->
+                                        Surface(
+                                            color = Color(0x33000000),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        "${task.formattedTime()}${if (task.repeatDaily) " • Daily" else ""}${if (task.autoMobileData) " • Data ON" else ""}",
+                                                        color = FrostedTokens.MintAccent,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Text(task.command, color = FrostedTokens.TextHigh, fontSize = 11.sp, maxLines = 2)
+                                                }
+                                                TextButton(onClick = {
+                                                    ensureNotifPermission()
+                                                    OverlayService.runTaskFromExternal(context, task.command, task.autoMobileData)
+                                                    appendLog("Triggered scheduled task #${task.id} now")
+                                                }) { Text("Run", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                                TextButton(onClick = {
+                                                    taskScheduler.removeTask(task.id)
+                                                    scheduledTasks = taskScheduler.listTasks()
+                                                    appendLog("Deleted scheduled task #${task.id}")
+                                                }) { Text("Del", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Samsung Modes & Routines Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 4) {
+                                Text("Samsung Modes & Routines", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Trigger Galaxy Agent from Modes & Routines, Tasker, or ADB using broadcast action ${TriggerReceiver.ACTION_RUN_TASK} with extras: command (String), auto_data (Boolean), game_mode (Boolean).",
+                                    color = FrostedTokens.TextMuted,
+                                    fontSize = 11.sp
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FrostedButton("Open Modes & Routines", Modifier.weight(1f)) {
+                                        val res = appLauncher.openModesAndRoutines()
+                                        appendLog(res.message)
+                                    }
+                                    FrostedButton("Copy Trigger Action", Modifier.weight(1f)) {
+                                        copyToClipboard("trigger action", TriggerReceiver.ACTION_RUN_TASK)
+                                    }
+                                }
+                            }
+
                             // App Updates Card
-                            FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                            FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 5) {
                                 Text("App Updates (GitHub)", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text(updateStatus, color = if (availableUpdate != null) FrostedTokens.GreenAccent else if (signatureMismatchFile != null) FrostedTokens.AmberAccent else FrostedTokens.TextMuted, fontSize = 11.sp)
                                 SettingSwitchRow("Auto Update", "Checks & installs latest GitHub release on launch", autoUpdate) {

@@ -1,0 +1,149 @@
+<div align="center">
+
+<img src="docs/icon.svg" alt="Galaxy Agent Icon" width="108" height="108" />
+
+# Galaxy Agent
+
+**An autonomous, vision-powered AI agent for Android & Samsung Galaxy devices.**
+
+Control apps, run multi-step workflows, bulk drag-select photos, grind games infinitely, talk hands-free with **"Hey Galaxy"**, schedule tasks with auto mobile data, and trigger actions straight from **Samsung Modes & Routines**.
+
+<p>
+  <a href="https://github.com/redrealmlegit-debug/galaxy-agent/actions/workflows/build.yml">
+    <img src="https://github.com/redrealmlegit-debug/galaxy-agent/actions/workflows/build.yml/badge.svg" alt="Build Status" />
+  </a>
+  <a href="https://github.com/redrealmlegit-debug/galaxy-agent/releases/latest">
+    <img src="https://img.shields.io/github/v/release/redrealmlegit-debug/galaxy-agent?color=00E5FF&label=Release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026–35)-64FFDA?logo=android&logoColor=0A0F18" alt="Android 8+" />
+  <img src="https://img.shields.io/badge/Kotlin-2.0%20%7C%20Compose-8B5CF6?logo=kotlin&logoColor=white" alt="Kotlin & Jetpack Compose" />
+  <a href="https://github.com/redrealmlegit-debug/galaxy-agent/stargazers">
+    <img src="https://img.shields.io/github/stars/redrealmlegit-debug/galaxy-agent?style=social" alt="GitHub Stars" />
+  </a>
+</p>
+
+**[Download Latest APK](https://github.com/redrealmlegit-debug/galaxy-agent/releases/latest)** · **[Quick Setup](#-quick-setup)** · **[Samsung Routines](#-samsung-modes--routines--adb)** · **[AI Providers](#-supported-ai-providers)**
+
+</div>
+
+---
+
+## ✨ Highlights
+
+| Feature | What It Does |
+| :--- | :--- |
+| **Multi-Step Autonomous Agent** | Reads live Accessibility UI trees + optional Vision screenshots to execute up to **60 steps** — or flip on **Unlimited Steps Mode (∞)** to keep running until you tap **Stop**. |
+| **Real Drag & Bulk Selection** | Chains true `long_press` → continuous `dragWaypoints` gestures to bulk-select photos in Gallery, drag sliders, or interact across games. |
+| **Vision in Normal & Live Mode** | Automatically sends screenshots on visual/sparse apps (Samsung Gallery, Camera, PDF viewers, VidMate, YouTube, Subway Surfers, games) so the agent *sees* what is on screen instead of guessing. |
+| **Game Mode** | Dedicated **Turbo Reflex** (fast auto-dodge + auto-tap Play/Retry for runners like *Subway Surfers*) and **AI Vision** (screenshot-driven loop for idle/coding/farming games like *The Farmer Was Replaced*). |
+| **"Hey Galaxy" & Live Voice** | Hands-free wake phrase, continuous microphone listening, spoken TTS answers, and echo-safe pause/resume while speaking. |
+| **On-Screen Annotations & Action Pill** | Floating translucent frosted-glass pill shows live steps and `"Fill:"` text inputs over other apps, plus glowing **boxes, arrows, and circles** when asking for confirmation. |
+| **Scheduled Tasks + Auto Mobile Data** | Schedule one-shot or daily tasks with `AlarmManager` (reboot-safe) and optionally toggle **Mobile Data ON** automatically before running. |
+| **Samsung Modes & Routines Ready** | Exported broadcast receiver (`com.realm.galaxyagent.ACTION_RUN_TASK`) lets Routines, Tasker, MacroDroid, or ADB kick off tasks or Game Mode. |
+| **Smart App Launching** | Launches real apps (e.g. Samsung Gallery `com.sec.android.gallery3d`, **Poweramp** for music playback, VidMate, Modes & Routines) while filtering out home-screen Gemini/search widgets, with Samsung Finder fallback. |
+| **6 AI Backends** | Switch seamlessly between **Gemini**, **OpenAI**, **Claude**, **OpenRouter**, **Ollama**, and **Local OpenAI-compatible / GGUF** endpoints with separate persisted keys. |
+| **In-App GitHub Self-Updater** | Check for updates directly, enable Auto Update on launch, and install updates in-place via `PackageInstaller.Session` with consistent CI signing. |
+| **AMOLED Frosted-Glass UI** | Pitch-black OLED palette, translucent frosted cards with 1dp specular edge highlights, GPU-friendly spring motion, floating Home/Settings dock, and a **Lightweight Visual Mode** toggle. |
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    U["Voice / Text / Routine / Alarm"] --> O["OverlayService & MainActivity"]
+    O --> E["AgentExecutor (60 or ∞ steps)"]
+    O --> G["GameModeController (Turbo / AI Vision)"]
+    E --> A["AgentAccessibilityService\n(UI Tree, Tap, Drag, Swipe, Screenshot)"]
+    G --> A
+    E --> L["LlmClient\n(Gemini / OpenAI / Claude / OpenRouter / Ollama / Local)"]
+    G --> L
+    E --> P["AppLauncher\n(Direct Intents, Poweramp, Gallery, Finder)"]
+    A --> V["ScreenAnnotationView\n(Boxes, Arrows, Labels)"]
+    O --> W["WakeWordManager + LiveVoiceResponder"]
+```
+
+---
+
+## 🤖 Supported AI Providers
+
+Configure each provider independently under **Settings → AI Providers** (keys and models are stored separately and never wiped when switching tabs).
+
+| Provider | Vision Support | Default Model / Endpoint |
+| :--- | :---: | :--- |
+| **Gemini** | ✅ | `gemini-3.5-flash-lite` (fallback: `gemini-3.1-flash-lite`) |
+| **OpenAI** | ✅ | `gpt-4.1-mini` |
+| **Claude (Anthropic)** | ✅ | `claude-sonnet-4-5` |
+| **OpenRouter** | ✅ | `google/gemini-2.5-flash` |
+| **Ollama** | ✅ | `llama3.2-vision` (`http://127.0.0.1:11434/api/chat`) |
+| **Local** | — | `http://127.0.0.1:8080/v1/chat/completions` (+ GGUF import/download) |
+
+---
+
+## 🚀 Quick Setup
+
+1. **Install the APK** from the [latest GitHub Release](https://github.com/redrealmlegit-debug/galaxy-agent/releases/latest).
+2. Open **Galaxy Agent → Settings**:
+   - **AI Providers**: Pick a provider, paste your API key (or Ollama/Local URL), and tap **Test**.
+   - **System Permissions**:
+     - Enable **Accessibility Service** (required for reading screen nodes, tapping, dragging, swiping, and screenshots on Android 11+).
+     - Enable **Draw over other apps** (for the floating action pill and glowing boxes/arrows).
+     - Set **Battery** to Unrestricted (recommended for wake phrase, Live mode, and scheduled tasks).
+     - Enable **Allow Exact Alarms** (for on-time scheduled tasks) and **Install Unknown Apps** (for in-app GitHub updates).
+3. Head to **Home**, type a task (or tap **Mic** / **Start Live** / **Start Game**), and let Galaxy Agent run.
+
+> **Tip:** Enable **Unlimited Steps Mode** in **Settings → Vision, Live & Visuals** for continuous games or endless automation loops. Tap **Stop** anytime to cancel immediately.
+
+---
+
+## 🔗 Samsung Modes & Routines / ADB
+
+Trigger Galaxy Agent automatically from **Samsung Modes & Routines**, **Tasker**, **MacroDroid**, or **ADB** using the exported broadcast receiver:
+
+- **Action:** `com.realm.galaxyagent.ACTION_RUN_TASK`
+- **Extras:**
+  - `command` *(String)* — Natural language task (or game hint when `game_mode` is `true`)
+  - `auto_data` *(Boolean, optional)* — Turn on mobile data first and wait 2.5s before running
+  - `game_mode` *(Boolean, optional)* — Start Game Mode loop directly
+
+**Example via ADB:**
+```bash
+# Run a task and auto-enable mobile data first
+adb shell am broadcast \
+  -a com.realm.galaxyagent.ACTION_RUN_TASK \
+  --es command "open Gallery and select the top 4 photos" \
+  --ez auto_data true
+
+# Launch Game Mode for Subway Surfers
+adb shell am broadcast \
+  -a com.realm.galaxyagent.ACTION_RUN_TASK \
+  --es command "Subway Surfers" \
+  --ez game_mode true
+```
+
+---
+
+## 🎯 Example Commands
+
+- `"open Gallery"` → launches Samsung Gallery directly (never clicks a home-screen Gemini widget).
+- `"Open Samsung Gallery, go to Camera, select top 4 photos in reverse order, create PDF, share via WhatsApp to <contact>"`
+- `"play music"` or `"play <song name>"` → opens and plays directly in **Poweramp**.
+- `"turn on mobile hotspot"` / `"turn on mobile data"` / `"toggle flashlight"`
+- `"open VidMate and download the top video"` → automatically uses screenshots to locate the Download button.
+- Enable **Game Mode** → plays *Subway Surfers* in **Turbo Reflex** or runs an **AI Vision** loop on idle/farming games.
+
+---
+
+## 🛠️ Cloud Builds & Self-Updates
+
+Every push to `main` runs [`.github/workflows/build.yml`](.github/workflows/build.yml) (JDK 17, persistent cached keystore signing), uploads `app-debug.apk` as an artifact, and publishes a versioned GitHub Release so installed apps can update **in place** without uninstalling.
+
+> To sign releases with your own keystore, add `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` as repository secrets in GitHub Actions.
+
+---
+
+## ⭐ Support
+
+If Galaxy Agent saves you time or inspires your own Android automation workflows, please **give this repository a star** ⭐ — it helps others discover the project!
+
+Built with Kotlin, Jetpack Compose, Android AccessibilityService APIs, and Material 3.

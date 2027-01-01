@@ -382,6 +382,58 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "swipe")
     }
 
+    /** Long-presses at (x1,y1) then smoothly drags to (x2,y2) — ideal for bulk photo selection in Gallery. */
+    suspend fun drag(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        holdMs: Long = 550L,
+        moveMs: Long = 650L
+    ): Boolean {
+        return dragWaypoints(listOf(x1 to y1, x2 to y2), holdMs = holdMs, segmentMs = moveMs)
+    }
+
+    /** Chains a stationary hold at the first waypoint followed by smooth continuous drags through every waypoint. */
+    suspend fun dragWaypoints(
+        points: List<Pair<Float, Float>>,
+        holdMs: Long = 520L,
+        segmentMs: Long = 380L
+    ): Boolean {
+        if (points.size < 2) return false
+        val clean = points.filter { it.first.isFinite() && it.second.isFinite() && it.first >= 0f && it.second >= 0f }
+        if (clean.size < 2) return false
+
+        return try {
+            val (sx, sy) = clean[0]
+            val holdPath = Path().apply {
+                moveTo(sx, sy)
+                lineTo(sx + 0.5f, sy + 0.5f)
+            }
+            var stroke = GestureDescription.StrokeDescription(holdPath, 0, holdMs.coerceIn(150L, 1800L), true)
+            if (!dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "dragHold")) {
+                return false
+            }
+            for (i in 0 until clean.lastIndex) {
+                val (px, py) = clean[i]
+                val (nx, ny) = clean[i + 1]
+                val segPath = Path().apply {
+                    moveTo(px, py)
+                    lineTo(nx, ny)
+                }
+                val isLast = i == clean.lastIndex - 1
+                stroke = stroke.continueStroke(segPath, 0, segmentMs.coerceIn(120L, 1800L), !isLast)
+                if (!dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "dragSeg$i")) {
+                    return false
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "dragWaypoints failed", e)
+            false
+        }
+    }
+
     /** Scrolls the active screen down (forward=true) or up (forward=false). */
     suspend fun scroll(forward: Boolean): Boolean {
         val dm = resources.displayMetrics

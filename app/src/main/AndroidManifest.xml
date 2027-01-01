@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature
         android:name="android.hardware.camera.flash"
@@ -39,10 +42,13 @@
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <package android:name="com.samsung.android.app.galaxyfinder" />
+        <package android:name="com.samsung.android.app.routines" />
+        <package android:name="com.sec.android.gallery3d" />
         <package android:name="com.whatsapp" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.maxmpz.audioplayer" />
         <package android:name="com.nemo.vidmate" />
+        <package android:name="com.kiloo.subwaysurf" />
     </queries>
 
     <application
@@ -96,12 +102,29 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating overlay pill, screen annotations, wake phrase, and live voice assistance" />
+                android:value="Floating overlay pill, annotations, Game Mode, scheduled tasks, and live voice assistance" />
         </service>
 
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".ScheduledTaskReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.realm.galaxyagent.ACTION_FIRE_SCHEDULED_TASK" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".TriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.realm.galaxyagent.ACTION_RUN_TASK" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"
