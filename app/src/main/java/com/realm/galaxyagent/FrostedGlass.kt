@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -23,8 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -40,6 +42,116 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Expressive tonal palettes blended seamlessly into pitch-black AMOLED frosted glass. */
+enum class ExpressivePalette(val displayName: String) {
+    DYNAMIC("Dynamic Tonal"),
+    AURORA("Aurora Cyan"),
+    LAVENDER("Pixel Lavender"),
+    EMERALD("Sage Mint"),
+    SUNSET("Warm Coral")
+}
+
+/** Real-time blur intensity for the GPU-cached ambient backdrop layer. */
+enum class GlassBlurMode(val displayName: String, val radiusDp: Float) {
+    OFF("Off", 0f),
+    SOFT("Soft", 20f),
+    DEEP("Deep", 36f)
+}
+
+data class ExpressiveColors(
+    val primary: Color = Color(0xFF00E5FF),
+    val secondary: Color = Color(0xFF8B5CF6),
+    val tertiary: Color = Color(0xFF64FFDA),
+    val highlight: Color = Color(0xFFFF4D9D),
+    val surfaceTop: Color = Color(0x2AFFFFFF),
+    val surfaceBody: Color = Color(0x900A101C),
+    val surfaceBottom: Color = Color(0xC204070D),
+    val surfaceFallback: Color = Color(0xD40D1320),
+    val borderTop: Color = Color(0x78FFFFFF)
+)
+
+val LocalExpressiveColors = compositionLocalOf { ExpressiveColors() }
+
+/** Resolves Material Expressive / wallpaper-derived dark tonal colors blended for AMOLED glass. */
+@Composable
+fun rememberExpressiveColors(palette: ExpressivePalette, context: Context): ExpressiveColors {
+    return remember(palette, Build.VERSION.SDK_INT) {
+        when (palette) {
+            ExpressivePalette.DYNAMIC -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        val scheme = dynamicDarkColorScheme(context)
+                        ExpressiveColors(
+                            primary = scheme.primary,
+                            secondary = scheme.secondary,
+                            tertiary = scheme.tertiary,
+                            highlight = scheme.primaryContainer.copy(alpha = 0.9f),
+                            surfaceTop = scheme.surfaceVariant.copy(alpha = 0.30f),
+                            surfaceBody = scheme.surfaceContainer.copy(alpha = 0.62f),
+                            surfaceBottom = scheme.background.copy(alpha = 0.82f),
+                            surfaceFallback = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                            borderTop = scheme.primary.copy(alpha = 0.56f)
+                        )
+                    }.getOrElse { auroraColors() }
+                } else {
+                    auroraColors()
+                }
+            }
+            ExpressivePalette.AURORA -> auroraColors()
+            ExpressivePalette.LAVENDER -> ExpressiveColors(
+                primary = Color(0xFFC4B5FD),
+                secondary = Color(0xFFF472B6),
+                tertiary = Color(0xFF93C5FD),
+                highlight = Color(0xFFA78BFA),
+                surfaceTop = Color(0x2EC4B5FD),
+                surfaceBody = Color(0x90120D22),
+                surfaceBottom = Color(0xC4070510),
+                surfaceFallback = Color(0xD4141026),
+                borderTop = Color(0x80E9D5FF)
+            )
+            ExpressivePalette.EMERALD -> ExpressiveColors(
+                primary = Color(0xFF6EE7B7),
+                secondary = Color(0xFF2DD4BF),
+                tertiary = Color(0xFFA7F3D0),
+                highlight = Color(0xFF34D399),
+                surfaceTop = Color(0x2A6EE7B7),
+                surfaceBody = Color(0x90071815),
+                surfaceBottom = Color(0xC4030B0A),
+                surfaceFallback = Color(0xD40A1E1B),
+                borderTop = Color(0x78D1FAE5)
+            )
+            ExpressivePalette.SUNSET -> ExpressiveColors(
+                primary = Color(0xFFFCD34D),
+                secondary = Color(0xFFFB7185),
+                tertiary = Color(0xFFFDBA74),
+                highlight = Color(0xFFF43F5E),
+                surfaceTop = Color(0x2EFDBA74),
+                surfaceBody = Color(0x901C0E12),
+                surfaceBottom = Color(0xC40C0508),
+                surfaceFallback = Color(0xD41F1115),
+                borderTop = Color(0x80FDE68A)
+            )
+        }
+    }
+}
+
+private fun auroraColors() = ExpressiveColors(
+    primary = FrostedTokens.CyanAccent,
+    secondary = FrostedTokens.VioletAccent,
+    tertiary = FrostedTokens.MintAccent,
+    highlight = FrostedTokens.RoseAccent,
+    surfaceTop = FrostedTokens.SurfaceTop,
+    surfaceBody = FrostedTokens.SurfaceBody,
+    surfaceBottom = FrostedTokens.SurfaceBottom,
+    surfaceFallback = FrostedTokens.SurfaceFallback,
+    borderTop = FrostedTokens.BorderTopBright
+)
+
+@Composable
+fun ProvideExpressiveGlass(colors: ExpressiveColors, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalExpressiveColors provides colors, content = content)
+}
+
 /** Neutral tokens for translucent frosted-glass surfaces over pitch-black AMOLED backgrounds. */
 object FrostedTokens {
     val PitchBlack = Color(0xFF000000)
@@ -53,27 +165,24 @@ object FrostedTokens {
     val TextHigh = Color(0xFFF5F8FF)
     val TextMuted = Color(0xFF93A4BD)
 
-    // Semi-transparent low-opacity surface tints.
     val SurfaceTop = Color(0x26FFFFFF)
     val SurfaceBody = Color(0x8A0A101C)
     val SurfaceBottom = Color(0xB804070D)
     val SurfaceFallback = Color(0xCC0D1320)
 
-    // 1dp translucent highlight border (brighter on the top edge).
     val BorderTopBright = Color(0x70FFFFFF)
     val BorderMid = Color(0x22FFFFFF)
     val BorderBottomSoft = Color(0x18FFFFFF)
 
-    // Moderate blur radius kept off individual cards to prevent nested blur overhead.
     val BackdropBlurRadius: Dp = 26.dp
 
     val PressSpring = spring<Float>(
-        dampingRatio = 0.68f,
-        stiffness = 460f
+        dampingRatio = 0.62f,
+        stiffness = 480f
     )
     val RevealSpring = spring<Float>(
-        dampingRatio = 0.82f,
-        stiffness = 340f
+        dampingRatio = 0.86f,
+        stiffness = 420f
     )
 }
 
@@ -89,130 +198,143 @@ fun isLightweightGlassRecommended(context: Context): Boolean {
 }
 
 /**
- * Single ambient backdrop layer rendered once behind cards (never nested).
- * Uses GPU-composited translation/alpha and falls back to soft translucent tints in lightweight mode.
+ * Single GPU-cached ambient backdrop layer rendered once behind cards (never nested).
+ * Translating the outer graphicsLayer keeps RenderEffect blur cached on Android 12+ so scrolling
+ * and tab swiping stay silky smooth with real-time tonal color glow.
  */
 @Composable
 fun FrostedBackdrop(
     driftPhase: Float,
     lightweight: Boolean,
+    blurMode: GlassBlurMode = GlassBlurMode.SOFT,
     modifier: Modifier = Modifier
 ) {
-    val baseModifier = if (!lightweight && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        modifier.fillMaxSize().blur(FrostedTokens.BackdropBlurRadius)
-    } else {
-        modifier.fillMaxSize()
-    }
-
+    val palette = LocalExpressiveColors.current
+    val effectiveBlur = if (lightweight || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0f else blurMode.radiusDp
     val orbAlphaScale = if (lightweight) 0.55f else 1.0f
 
     Box(modifier = modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
-        Canvas(
-            modifier = baseModifier.graphicsLayer {
-                // GPU-composited subtle drift instead of animating layout properties.
-                translationX = (driftPhase - 0.5f) * 28f
-                translationY = (0.5f - driftPhase) * 18f
-            }
+        val blurModifier = if (effectiveBlur > 0f) {
+            Modifier.fillMaxSize().blur(effectiveBlur.dp)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        // Translation sits OUTSIDE the blurred Canvas so the blur output stays hardware-cached.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = (driftPhase - 0.5f) * 26f
+                    translationY = (0.5f - driftPhase) * 18f
+                }
         ) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(FrostedTokens.CyanAccent.copy(alpha = 0.22f * orbAlphaScale), Color.Transparent),
-                    center = Offset(size.width * 0.16f, size.height * 0.08f),
-                    radius = size.width * 0.58f
-                ),
-                radius = size.width * 0.58f,
-                center = Offset(size.width * 0.16f, size.height * 0.08f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(FrostedTokens.VioletAccent.copy(alpha = 0.24f * orbAlphaScale), Color.Transparent),
-                    center = Offset(size.width * 0.88f, size.height * 0.30f),
-                    radius = size.width * 0.54f
-                ),
-                radius = size.width * 0.54f,
-                center = Offset(size.width * 0.88f, size.height * 0.30f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(FrostedTokens.RoseAccent.copy(alpha = 0.11f * orbAlphaScale), Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.68f),
-                    radius = size.width * 0.44f
-                ),
-                radius = size.width * 0.44f,
-                center = Offset(size.width * 0.18f, size.height * 0.68f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(FrostedTokens.MintAccent.copy(alpha = 0.13f * orbAlphaScale), Color.Transparent),
-                    center = Offset(size.width * 0.80f, size.height * 0.90f),
-                    radius = size.width * 0.55f
-                ),
-                radius = size.width * 0.55f,
-                center = Offset(size.width * 0.80f, size.height * 0.90f)
-            )
+            Canvas(modifier = blurModifier) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.primary.copy(alpha = 0.28f * orbAlphaScale), Color.Transparent),
+                        center = Offset(size.width * 0.14f, size.height * 0.08f),
+                        radius = size.width * 0.62f
+                    ),
+                    radius = size.width * 0.62f,
+                    center = Offset(size.width * 0.14f, size.height * 0.08f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.secondary.copy(alpha = 0.28f * orbAlphaScale), Color.Transparent),
+                        center = Offset(size.width * 0.90f, size.height * 0.28f),
+                        radius = size.width * 0.56f
+                    ),
+                    radius = size.width * 0.56f,
+                    center = Offset(size.width * 0.90f, size.height * 0.28f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.highlight.copy(alpha = 0.16f * orbAlphaScale), Color.Transparent),
+                        center = Offset(size.width * 0.16f, size.height * 0.68f),
+                        radius = size.width * 0.48f
+                    ),
+                    radius = size.width * 0.48f,
+                    center = Offset(size.width * 0.16f, size.height * 0.68f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.tertiary.copy(alpha = 0.20f * orbAlphaScale), Color.Transparent),
+                        center = Offset(size.width * 0.80f, size.height * 0.90f),
+                        radius = size.width * 0.58f
+                    ),
+                    radius = size.width * 0.58f,
+                    center = Offset(size.width * 0.80f, size.height * 0.90f)
+                )
+            }
         }
     }
 }
 
 /**
- * Translucent frosted-glass card with a fine 1dp top-lit specular border and spring-driven
- * GPU-composited reveal motion (alpha + translationY only, no layout size thrashing).
+ * Translucent Material Expressive frosted-glass card with cached gradients, sculpted rounded
+ * corners, fine 1dp top-lit specular border, and zero-jank GPU-composited reveal motion.
  */
 @Composable
 fun FrostedSurfaceCard(
-    accentColor: Color = FrostedTokens.CyanAccent,
+    accentColor: Color = LocalExpressiveColors.current.primary,
     lightweight: Boolean = false,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 26.dp,
     revealIndex: Int = 0,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
-    val reveal = remember { Animatable(0f) }
+    val palette = LocalExpressiveColors.current
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val reveal = remember { Animatable(if (lightweight) 1f else 0.92f) }
 
     LaunchedEffect(Unit) {
         if (lightweight) {
             reveal.snapTo(1f)
         } else {
-            kotlinx.coroutines.delay((revealIndex * 35L).coerceAtMost(210L))
             reveal.animateTo(1f, animationSpec = FrostedTokens.RevealSpring)
         }
     }
 
-    val fillBrush = if (lightweight) {
-        Brush.verticalGradient(
-            listOf(FrostedTokens.SurfaceFallback, Color(0xD9070B12))
-        )
-    } else {
+    val fillBrush = remember(lightweight, accentColor, palette) {
+        if (lightweight) {
+            Brush.verticalGradient(
+                listOf(palette.surfaceFallback, Color(0xE0060911))
+            )
+        } else {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to palette.surfaceTop,
+                    0.24f to palette.surfaceBody,
+                    0.86f to palette.surfaceBottom,
+                    1.0f to accentColor.copy(alpha = 0.13f)
+                )
+            )
+        }
+    }
+
+    val highlightBorder = remember(accentColor, palette) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to FrostedTokens.SurfaceTop,
-                0.22f to FrostedTokens.SurfaceBody,
-                0.88f to FrostedTokens.SurfaceBottom,
-                1.0f to accentColor.copy(alpha = 0.10f)
+                0.0f to palette.borderTop,
+                0.30f to FrostedTokens.BorderMid,
+                0.78f to accentColor.copy(alpha = 0.34f),
+                1.0f to FrostedTokens.BorderBottomSoft
             )
         )
     }
-
-    val highlightBorder = Brush.verticalGradient(
-        colorStops = arrayOf(
-            0.0f to FrostedTokens.BorderTopBright,
-            0.35f to FrostedTokens.BorderMid,
-            0.78f to accentColor.copy(alpha = 0.28f),
-            1.0f to FrostedTokens.BorderBottomSoft
-        )
-    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
                 alpha = reveal.value
-                translationY = (1f - reveal.value) * 20f
+                val s = 0.985f + 0.015f * reveal.value
+                scaleX = s
+                scaleY = s
             }
             .clip(shape)
             .background(fillBrush)
             .border(width = 1.dp, brush = highlightBorder, shape = shape)
-            .padding(14.dp),
+            .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content
     )
@@ -222,27 +344,29 @@ fun FrostedSurfaceCard(
 @Composable
 fun FrostedPill(
     label: String,
-    accent: Color = FrostedTokens.CyanAccent,
+    accent: Color = LocalExpressiveColors.current.primary,
     active: Boolean = false,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.93f else 1f,
         animationSpec = FrostedTokens.PressSpring,
         label = "pillScale"
     )
-    val shape = RoundedCornerShape(50)
-    val borderBrush = Brush.verticalGradient(
-        listOf(
-            Color(0x78FFFFFF),
-            accent.copy(alpha = if (active) 0.85f else 0.35f)
+    val shape = remember { RoundedCornerShape(50) }
+    val borderBrush = remember(accent, active) {
+        Brush.verticalGradient(
+            listOf(
+                Color(0x88FFFFFF),
+                accent.copy(alpha = if (active) 0.90f else 0.38f)
+            )
         )
-    )
+    }
 
     Surface(
-        color = if (active) accent.copy(alpha = 0.24f) else Color(0x1CFFFFFF),
+        color = if (active) accent.copy(alpha = 0.28f) else Color(0x20FFFFFF),
         shape = shape,
         modifier = Modifier
             .graphicsLayer {
@@ -258,12 +382,12 @@ fun FrostedPill(
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
         )
     }
 }
 
-/** Rounded frosted action button with top-lit 1dp highlight border and spring press scale. */
+/** Rounded expressive frosted action button with top-lit 1dp highlight border and spring press scale. */
 @Composable
 fun FrostedButton(
     label: String,
@@ -273,17 +397,17 @@ fun FrostedButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
+        targetValue = if (pressed) 0.94f else 1f,
         animationSpec = FrostedTokens.PressSpring,
         label = "btnScale"
     )
-    val shape = RoundedCornerShape(16.dp)
-    val borderBrush = Brush.verticalGradient(
-        listOf(Color(0x60FFFFFF), Color(0x16FFFFFF))
-    )
+    val shape = remember { RoundedCornerShape(20.dp) }
+    val borderBrush = remember {
+        Brush.verticalGradient(listOf(Color(0x6CFFFFFF), Color(0x1CFFFFFF)))
+    }
 
     Surface(
-        color = Color(0x1CFFFFFF),
+        color = Color(0x22FFFFFF),
         shape = shape,
         modifier = modifier
             .graphicsLayer {
@@ -294,14 +418,14 @@ fun FrostedButton(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 color = FrostedTokens.TextHigh,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
         }
@@ -311,22 +435,21 @@ fun FrostedButton(
 /** Compact tinted status chip with subtle 1dp highlight edge. */
 @Composable
 fun FrostedStatusChip(label: String, color: Color) {
-    val shape = RoundedCornerShape(50)
+    val shape = remember { RoundedCornerShape(50) }
+    val borderBrush = remember(color) {
+        Brush.verticalGradient(listOf(color.copy(alpha = 0.72f), color.copy(alpha = 0.25f)))
+    }
     Surface(
-        color = color.copy(alpha = 0.14f),
+        color = color.copy(alpha = 0.16f),
         shape = shape,
-        modifier = Modifier.border(
-            1.dp,
-            Brush.verticalGradient(listOf(color.copy(alpha = 0.65f), color.copy(alpha = 0.25f))),
-            shape
-        )
+        modifier = Modifier.border(1.dp, borderBrush, shape)
     ) {
         Text(
             text = label,
             color = color,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
         )
     }
 }

@@ -520,7 +520,7 @@ class AppLauncher(private val context: Context) {
         }
     }
 
-    /** Opens Samsung Reminder, taps the bottom bar/add area to focus, types reminder details, and taps Save/Add. */
+    /** Opens Samsung Reminder, taps the bottom bar/add area to focus, fills details, and completes multi-stage Set/Save/Tick commit. */
     suspend fun openSamsungReminder(details: String): AppLaunchResult {
         val clean = details.trim()
         val opened = tryLaunchPackage("com.samsung.android.app.reminder", "Samsung Reminder")
@@ -528,25 +528,67 @@ class AppLauncher(private val context: Context) {
         if (clean.isEmpty()) return opened
         val svc = AgentAccessibilityService.instance
             ?: return AppLaunchResult(true, "Opened Samsung Reminder (turn Accessibility OFF/ON to auto-fill)")
-        SystemClock.sleep(1000)
+        SystemClock.sleep(1050)
         // Step 1: Click the bottom search / add bar first before filling details.
-        val focused = svc.findAndTapAny(listOf("Add reminder", "New reminder", "Create", "Write a reminder", "Add", "Search"), skipEditable = false)
-        if (!focused) {
+        val focused = svc.findAndTapByLabelsOrIds(
+            labels = listOf("Add reminder", "New reminder", "Write a reminder", "Enter a reminder", "Create", "Add", "Search"),
+            idHints = listOf("add_reminder", "quick_add", "bottom_add", "fab", "add_bar", "edit_text", "search"),
+            skipEditable = false
+        )
+        if (!focused.isNullOrBlank()) {
+            // Focused the quick-add / bottom bar.
+        } else {
             val dm = svc.resources.displayMetrics
             svc.tapAt(dm.widthPixels * 0.5f, dm.heightPixels * 0.89f)
         }
-        SystemClock.sleep(500)
-        // Step 2: Now fill reminder details into the focused input field.
+        SystemClock.sleep(520)
+        // Step 2: Fill reminder details (text + optional time/date like "tomorrow at 10 pm") into the focused field.
         val typed = svc.focusAndSetText(clean, targetQuery = null, submit = false)
         if (!typed) {
             return AppLaunchResult(false, "Opened Samsung Reminder, but could not fill \"$clean\"")
         }
-        SystemClock.sleep(350)
-        val saved = svc.findAndTapAny(listOf("Save", "Add", "Done"), skipEditable = true)
-        return if (saved) {
-            AppLaunchResult(true, "Added reminder \"$clean\" in Samsung Reminder", opened.packageName)
+        SystemClock.sleep(500)
+        // Step 3: Multi-stage commit (handles date/time sheet "Done/Set/OK" -> editor "Save/Set reminder/Tick ✓").
+        val commitLabels = listOf(
+            "Set reminder", "Save reminder", "Save", "Set", "Done", "Add", "Confirm", "OK", "Apply", "Tick", "Check", "Submit", "✓", "✔"
+        )
+        val commitIds = listOf(
+            "menu_save", "btn_save", "action_save", "save_button", "save",
+            "menu_done", "btn_done", "action_done", "done_button", "done",
+            "btn_set", "set_button", "confirm", "positive", "button1", "tick", "check", "fab_save", "send"
+        )
+        val tappedSteps = mutableListOf<String>()
+        for (attempt in 0 until 3) {
+            val clicked = svc.findAndTapByLabelsOrIds(commitLabels, commitIds, skipEditable = true)
+            if (clicked != null) {
+                tappedSteps.add(clicked)
+                SystemClock.sleep(580)
+                // If no commit button or cancel button remains, reminder is saved!
+                val stillEditing = svc.hasAnyLabelOrId(
+                    labels = listOf("Save", "Set reminder", "Cancel", "Discard"),
+                    idHints = listOf("menu_save", "btn_save", "cancel")
+                )
+                if (!stillEditing && attempt >= 0) break
+            } else {
+                // Fallback: on One UI Reminder, the primary Save/Tick/Set icon can be at the bottom-right corner above the IME.
+                if (attempt == 0 && svc.hasAnyLabelOrId(listOf("Cancel", "Discard", "Title"), listOf("cancel", "reminder_title", "edit"))) {
+                    val dm = svc.resources.displayMetrics
+                    svc.tapAt(dm.widthPixels * 0.88f, dm.heightPixels * 0.90f)
+                    tappedSteps.add("bottom-right icon")
+                    SystemClock.sleep(550)
+                } else {
+                    break
+                }
+            }
+        }
+        return if (tappedSteps.isNotEmpty()) {
+            AppLaunchResult(
+                true,
+                "Added reminder \"$clean\" (tapped ${tappedSteps.joinToString(" → ")})",
+                opened.packageName
+            )
         } else {
-            AppLaunchResult(true, "Filled reminder \"$clean\" in Samsung Reminder (tap Save)", opened.packageName)
+            AppLaunchResult(true, "Filled reminder \"$clean\" — tap Set / Save / ✓ to finish", opened.packageName)
         }
     }
 

@@ -826,6 +826,114 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Matches text, contentDescription, tooltipText, OR viewIdResourceName (e.g. "menu_save", "done", "tick"),
+     * then clicks via ACTION_CLICK with a real gesture tap fallback.
+     * Prefer bottom/top toolbar buttons when multiple match.
+     */
+    suspend fun findAndTapByLabelsOrIds(
+        labels: List<String>,
+        idHints: List<String>,
+        skipEditable: Boolean = true
+    ): String? {
+        val root = getActiveRoot() ?: return null
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        var matchedDesc: String? = null
+        var fallbackCenter: Pair<Float, Float>? = null
+        try {
+            collectNodes(root, nodes, maxNodes = 260)
+            val normLabels = labels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val normIds = idHints.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            var bestScore = 0
+            var bestNode: AccessibilityNodeInfo? = null
+            val b = Rect()
+            for (n in nodes) {
+                if (skipEditable && n.isEditable) continue
+                if (!n.isEnabled) continue
+                val txt = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val tip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    n.tooltipText?.toString()?.trim()?.lowercase().orEmpty()
+                } else ""
+                val vid = n.viewIdResourceName?.lowercase()?.substringAfterLast('/').orEmpty()
+
+                var score = 0
+                var labelUsed = ""
+                for (l in normLabels) {
+                    if (txt == l || desc == l || tip == l) {
+                        score = maxOf(score, 100)
+                        labelUsed = l
+                    } else if (l.length >= 2 && (txt.contains(l) || desc.contains(l) || tip.contains(l))) {
+                        score = maxOf(score, 72)
+                        labelUsed = l
+                    }
+                }
+                if (score < 100 && vid.isNotEmpty()) {
+                    for (id in normIds) {
+                        if (vid == id) {
+                            score = maxOf(score, 90)
+                            if (labelUsed.isEmpty()) labelUsed = vid
+                        } else if (vid.contains(id)) {
+                            score = maxOf(score, 65)
+                            if (labelUsed.isEmpty()) labelUsed = vid
+                        }
+                    }
+                }
+                if (score > 0) {
+                    if (n.isClickable) score += 15
+                    n.getBoundsInScreen(b)
+                    if (b.width() <= 0 || b.height() <= 0) continue
+                    // Skip giant containers that happen to contain matching child words
+                    if (b.width() > resources.displayMetrics.widthPixels * 0.85f &&
+                        b.height() > resources.displayMetrics.heightPixels * 0.25f
+                    ) continue
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = n
+                        matchedDesc = labelUsed.ifBlank { vid.ifBlank { "button" } }
+                        fallbackCenter = ((b.left + b.right) * 0.5f) to ((b.top + b.bottom) * 0.5f)
+                    }
+                }
+            }
+            if (bestNode != null && clickNodeOrParent(bestNode)) {
+                return matchedDesc
+            }
+        } finally {
+            for (n in nodes) {
+                if (n !== root) safeRecycle(n)
+            }
+            safeRecycle(root)
+        }
+        val pt = fallbackCenter
+        if (pt != null && tapAt(pt.first, pt.second)) {
+            return matchedDesc
+        }
+        return null
+    }
+
+    /** Checks whether any visible node matches given labels or view-ID fragments. */
+    fun hasAnyLabelOrId(labels: List<String>, idHints: List<String>): Boolean {
+        val root = getActiveRoot() ?: return false
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        return try {
+            collectNodes(root, nodes, maxNodes = 220)
+            val normLabels = labels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val normIds = idHints.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            nodes.any { n ->
+                val txt = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val vid = n.viewIdResourceName?.lowercase()?.substringAfterLast('/').orEmpty()
+                normLabels.any { l -> txt == l || desc == l || (l.length >= 3 && (txt.contains(l) || desc.contains(l))) } ||
+                    (vid.isNotEmpty() && normIds.any { id -> vid.contains(id) })
+            }
+        } finally {
+            for (n in nodes) {
+                if (n !== root) safeRecycle(n)
+            }
+            safeRecycle(root)
+        }
+    }
+
+    /**
      * Taps a search bar / editable field via real gesture to give it focus first,
      * waits for the active EditText / keyboard to settle, then sets text and optionally submits.
      */

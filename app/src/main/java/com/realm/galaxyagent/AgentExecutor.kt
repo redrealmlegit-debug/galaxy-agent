@@ -364,15 +364,25 @@ class AgentExecutor(
                     ""
                 }
 
-                val isSparseOrVideo = (activePkg.isNotBlank() && VISION_PRIORITY_PACKAGES.any { activePkg.contains(it) }) ||
+                val isVidMate = activePkg.contains("vidmate") || command.contains("vidmate", ignoreCase = true)
+                val isSparseOrVideo = isVidMate ||
+                    (activePkg.isNotBlank() && VISION_PRIORITY_PACKAGES.any { activePkg.contains(it) }) ||
                     screenContext.lines().count { it.isNotBlank() } < 8
                 val shouldCaptureScreenshot = svc != null && mode.supportsVision && (useVision || isSparseOrVideo)
                 val screenshot = if (shouldCaptureScreenshot) {
                     if (!useVision && isSparseOrVideo && step == 1) {
-                        onLog("Auto-enabling screen screenshot for visual app (${activePkg.ifBlank { "sparse UI" }})")
+                        onLog("Auto-enabling screen screenshot for visual app (${activePkg.ifBlank { "VidMate/sparse UI" }})")
                     }
-                    withContext(Dispatchers.IO) { svc?.takeScreenshotBase64(maxWidth = 840, quality = 65) }
+                    val capW = if (isVidMate) 1080 else 840
+                    val capQ = if (isVidMate) 80 else 65
+                    withContext(Dispatchers.IO) { svc?.takeScreenshotBase64(maxWidth = capW, quality = capQ) }
                 } else null
+
+                val enrichedScreenContext = if (isVidMate && screenshot != null) {
+                    "⚠ VIDMATE VISUAL MODE: Read the attached screenshot FIRST before tapping! Multiple duplicate/ad Download nodes exist in the UI tree. Ignore Sponsored cards, promo floating download agents, top-right badges, and MY FILES tab. Tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) right under the video thumbnail on the RIGHT side (left of ⋮). On the quality sheet, tap the desired quality and confirm Download.\n$screenContext"
+                } else if (isVidMate) {
+                    "⚠ VIDMATE WARNING: Screenshot unavailable—enable a Vision AI provider in Settings so Galaxy Agent can visually tell the real video download icon apart from ad/promo download agents.\n$screenContext"
+                } else screenContext
 
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$limitLabel: thinking...")
 
@@ -381,7 +391,7 @@ class AgentExecutor(
                     stepNumber = step,
                     maxSteps = if (unlimitedSteps) 9999 else MAX_STEPS,
                     history = history,
-                    screenContext = screenContext,
+                    screenContext = enrichedScreenContext,
                     screenshotBase64 = screenshot,
                     modeOverride = mode,
                     apiKeyOverride = apiKey,
@@ -483,7 +493,21 @@ class AgentExecutor(
                         message = "$stepLabel${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
                     )
                     val stepRes = executeAction(parsed, onLog)
-                    history.add("$stepLabel (${parsed.target} ${if (parsed.x > 0f) "@${parsed.x.toInt()},${parsed.y.toInt()}" else ""}): ${if (stepRes.success) "OK" else "FAIL"} - ${stepRes.summary}")
+                    val coordTag = if (parsed.x > 0f) "@${parsed.x.toInt()},${parsed.y.toInt()}" else ""
+                    val entry = "$stepLabel (${parsed.target} $coordTag): ${if (stepRes.success) "OK" else "FAIL"} - ${stepRes.summary}"
+                    history.add(entry)
+                    if (kind == "tap" && parsed.x > 0f && history.size >= 2) {
+                        val prev = history[history.size - 2]
+                        val prevCoord = Regex("""@(\d+),(\d+)""").find(prev)
+                        if (prevCoord != null) {
+                            val px = prevCoord.groupValues[1].toFloatOrNull() ?: -999f
+                            val py = prevCoord.groupValues[2].toFloatOrNull() ?: -999f
+                            if (kotlin.math.abs(px - parsed.x) < 48f && kotlin.math.abs(py - parsed.y) < 48f) {
+                                history.add("WARNING: Repeated tap near ($coordTag) — look closely at the screenshot and choose a DIFFERENT button!")
+                                onLog("Guard: detected repeated tap near $coordTag; asking AI to re-examine screenshot")
+                            }
+                        }
+                    }
 
                     if (idx < batch.lastIndex) {
                         delay(if (kind == "long_press" || kind == "long_click") 450L else 280L)

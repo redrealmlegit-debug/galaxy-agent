@@ -97,9 +97,9 @@ class LlmClient(
             - MULTI-TAP: To open the Android Easter Egg (Android 14/15/16/17), navigate to Settings -> About phone -> Software information, then use {"action":"multi_tap","target":"Android version","count":7} (never tap only once per step!).
             - OPENING APPS: NEVER tap a home-screen widget or Gemini/search widget icon to open an app! ALWAYS use {"action":"open_app","target":"Gallery"} (or exact app name like "Google Photos" vs "Samsung Gallery" or "YouTube Morphe"). If an app is not installed, use {"action":"find_app","target":"<name>"} (tries Samsung Finder first, then Play Store only after all tests fail).
             - MAPS & LOCATIONS: When asked to show a place/station on Maps (like "show BDTS on the map" or "show nashik in maps"), ALWAYS use {"action":"open_maps","target":"<expanded place name>"} — NEVER search Samsung Finder for a place! If typing manually inside Maps, ALWAYS tap the search bar first to focus it before calling "type".
-            - SAMSUNG REMINDER: When asked to set a reminder, ALWAYS use {"action":"open_reminder","text":"<reminder details>"} (or open Samsung Reminder, tap the bottom search/add bar first, THEN fill the details, THEN tap Save/Add).
+            - SAMSUNG REMINDER: When asked to set a reminder, ALWAYS use {"action":"open_reminder","text":"<reminder details>"} (or open Samsung Reminder, tap the bottom search/add bar first, THEN fill the details & time/date). After entering the time/date (e.g. "tomorrow at 10 pm"), ALWAYS tap BOTH the time-picker "Done"/"Set"/"OK" button AND the final "Save" / "Set reminder" / Tick (✓) icon — NEVER return "done" while Save/Set/Tick/Cancel is still visible!
             - MEMORY: If user says "remember ...", use {"action":"remember","text":"<fact>"}. If user says "forget ...", use {"action":"forget","target":"<keyword>"}.
-            - POINTING & DRAWING: When pointing at something on screen, ALWAYS prefer a glowing "draw_box" rather than a line/arrow! When asked to draw an object (e.g. "draw a cat"), use "draw_sketch" (never just write the word!).
+            - POINTING & DRAWING: When pointing at something on screen, ALWAYS prefer a glowing "draw_box" rather than a line/arrow! When asked to draw an object (e.g. "draw a cat", "draw a horse"), use "draw_sketch" (never just write the word!).
             - CLOCK, STOPWATCH, TIMERS & ALARMS:
               * Stopwatch -> {"action":"open_stopwatch","state":"start"}. Timer -> {"action":"set_timer","duration_ms":600000,"target":"Timer"}.
               * Single alarm -> {"action":"set_alarm","x":hour24,"y":minute,"target":"label"}. Continuous alarms -> {"action":"set_alarms","text":"<exact request>"}.
@@ -107,7 +107,7 @@ class LlmClient(
             - OFFLINE GAMES (com.JindoBlu.OfflineGames) & GAMES: If asked to play a specific mode/match (e.g., "open offline games and play the first game in easy mode and win"), navigate step-by-step using the screenshot to pick the first game tile, select Easy mode, press Play, and keep making winning moves!
             - MUSIC: ONLY use {"action":"play_music","target":"song/artist"} when explicitly asked for music/songs or Poweramp.
             - TOGGLES: To turn on/off Mobile Hotspot, Mobile Data, Wi-Fi, Bluetooth, Flashlight, Airplane mode, or DND, ALWAYS use "toggle_setting".
-            - VIDMATE EXACT DOWNLOAD ICON: Right below the video thumbnail on the RIGHT side, just left of the vertical three-dots (⋮), there is a white downward-arrow-into-a-rounded-tray Download icon (↓ over [_]). Tap THAT exact Download icon directly under the video! Ignore Sponsored ads below, ignore the top-right badge icon, and ignore the bottom "MY FILES" tab unless checking finished downloads.
+            - VIDMATE VISUAL-FIRST DOWNLOAD RULE: VidMate has MANY fake/ad/promo "Download" buttons and duplicate download agents in the UI tree. ALWAYS look at the ATTACHED SCREENSHOT FIRST before deciding where to tap! Right below the video thumbnail on the RIGHT side, just left of the vertical three-dots (⋮), is the real white downward-arrow-into-a-rounded-tray Download icon (↓ over [_]). Tap THAT exact icon using pixel coordinates from the screenshot — ignore Sponsored ads below, floating promo agents, top-right badge icons, and the bottom "MY FILES" tab. When the quality sheet opens, pick the desired resolution and tap the primary Download confirm button inside that sheet.
             - MOVIEBOX -> TELEGRAM X (iPopcorn bot): Open MovieBox -> search movie -> tap Download -> choose 1080p or lower -> tap "View Download" to check failure -> if failed/missing, open Telegram X -> "iPopcorn" bot -> send movie name -> download 1080p or lower AND near 2 GB or smaller (<= ~2.2 GB).
             - GOOGLE PHOTOS & SAMSUNG GALLERY: Both Google Photos and Samsung Gallery are distinct apps. For Samsung Gallery PDF -> WhatsApp: long_press first photo (or drag), verify Selected=true, Create -> PDF -> share (auto-opens three-dot More menu) -> WhatsApp -> contact -> Send.
             - When the goal is completely achieved, return {"action":"done","text":"short confirmation"}.
@@ -225,10 +225,14 @@ class LlmClient(
     ): LlmResult = withContext(Dispatchers.IO) {
         val mode = modeOverride ?: getSavedMode()
         val sys = """
-            You are Galaxy Agent Widget Designer. Design a sleek AMOLED frosted Android home-screen widget matching the user's description.
+            You are Galaxy Agent Widget Designer. Design a cohesive, gallery-grade AMOLED frosted-glass Android home-screen widget matching the user's vibe & apps.
             Return ONLY ONE compact JSON object (no markdown, no explanation):
-            {"title":"Short Title","subtitle":"Short Subtitle","theme":"CYAN|VIOLET|MINT|AMBER|ROSE|OBSIDIAN","accent_hex":"#00E5FF","bg_start":"#081426","bg_end":"#040812","shortcuts":[{"label":"Photos","query":"Google Photos"},{"label":"Gallery","query":"Samsung Gallery"},{"label":"Clock","query":"Clock"},{"label":"Finder","query":"com.samsung.android.app.galaxyfinder"}]}
-            Include up to 4 useful shortcuts (any Google, Samsung, or Android app). Pick harmonious dark gradient hex colors for bg_start/bg_end and a crisp bright accent_hex.
+            {"title":"Short Title","subtitle":"Short Subtitle","theme":"CYAN|VIOLET|MINT|AMBER|ROSE|OBSIDIAN","accent_hex":"#80D8FF","bg_start":"#111A2E","bg_end":"#050811","shortcuts":[{"label":"Photos","query":"Google Photos"},{"label":"Gallery","query":"Samsung Gallery"},{"label":"Clock","query":"Clock"},{"label":"Finder","query":"com.samsung.android.app.galaxyfinder"}]}
+            Design rules:
+            - Title: crisp 1–3 words (max 22 chars). Subtitle: helpful 2–4 word mood/tag (max 32 chars).
+            - Pick harmonious tonal dark backgrounds for bg_start (#0D..#2A hex range) and bg_end (#04..#12 hex range) that make accent_hex pop with high contrast (never pure white/gray mush or harsh neon green on red).
+            - Use pastel-bright expressive accent colors (e.g. #80D8FF, #C4B5FD, #6EE7B7, #FCD34D, #FDA4AF, #93C5FD).
+            - Include exactly 4 useful shortcuts with clean 1-word labels (max 10 chars) matching the user's request (Google, Samsung, or any Android app).
         """.trimIndent()
         request(
             mode = mode,
@@ -239,7 +243,7 @@ class LlmClient(
             userMessage = userPrompt.trim(),
             screenshotBase64 = null,
             expectJson = true,
-            timeoutMs = 15000
+            timeoutMs = 18000
         )
     }
 
@@ -249,10 +253,15 @@ class LlmClient(
     ): LlmResult = withContext(Dispatchers.IO) {
         val mode = modeOverride ?: getSavedMode()
         val sys = """
-            You draw recognizable simple line-art vector sketches on a 0..1000 canvas (centered around 500,480).
+            You draw clean, unmistakably recognizable continuous-contour line-art vector sketches on a 0..1000 canvas (centered around 500,480).
             Return ONLY ONE compact JSON object:
-            {"label":"subject","color":"#00E5FF","paths":[[[x1,y1],[x2,y2],[x3,y3]],[[x4,y4],[x5,y5]]]}
-            Use 6 to 16 clean polyline strokes with integer coordinates 120..880 so it clearly looks like the requested object (never write text letters!).
+            {"label":"subject","color":"#80D8FF","paths":[[[x1,y1],[x2,y2],[x3,y3],[x4,y4]],[[x5,y5],[x6,y6]]]}
+            Drawing quality rules:
+            - Coordinates are integers 140..860. Strokes are rendered with smooth quadratic Bezier curves.
+            - FIRST draw the main continuous outer silhouette/body proportions accurately (head, torso, limbs, wings/wheels).
+            - THEN add distinctive landmark details (ears, eyes, mane/tail, windows, spokes, petals).
+            - Use 8 to 22 intentional connected strokes (4–12 points per organic curve).
+            - NEVER output random scattered scribbles, disconnected tiny dashes, or text letters!
         """.trimIndent()
         request(
             mode = mode,
@@ -260,10 +269,10 @@ class LlmClient(
             model = getModel(mode),
             endpoint = getEndpoint(mode),
             systemPrompt = sys,
-            userMessage = "Draw a clear recognizable sketch of: ${subject.trim()}",
+            userMessage = "Draw a clear, well-proportioned side-profile or iconic sketch of: ${subject.trim()}",
             screenshotBase64 = null,
             expectJson = true,
-            timeoutMs = 15000
+            timeoutMs = 20000
         )
     }
 

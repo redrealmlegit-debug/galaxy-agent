@@ -50,31 +50,82 @@ class GalaxyWidgetProvider : AppWidgetProvider() {
         }
 
         private fun renderCustomBackground(startHex: Int, endHex: Int, accentHex: Int): Bitmap {
-            val w = 720
-            val h = 280
+            val w = 780
+            val h = 300
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val rect = RectF(2f, 2f, w - 2f, h - 2f)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val corner = 68f
+            val clipPath = android.graphics.Path().apply { addRoundRect(rect, corner, corner, android.graphics.Path.Direction.CW) }
+            canvas.save()
+            canvas.clipPath(clipPath)
+
+            // Base expressive dark tonal gradient.
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, w.toFloat(), h.toFloat(),
-                    Color.argb(236, Color.red(startHex), Color.green(startHex), Color.blue(startHex)),
-                    Color.argb(240, Color.red(endHex), Color.green(endHex), Color.blue(endHex)),
+                    Color.argb(242, Color.red(startHex), Color.green(startHex), Color.blue(startHex)),
+                    Color.argb(248, Color.red(endHex), Color.green(endHex), Color.blue(endHex)),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRoundRect(rect, 56f, 56f, paint)
+            canvas.drawRect(rect, bgPaint)
+
+            // Ambient radial glow orb (top-left) derived from accent.
+            val orb1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.RadialGradient(
+                    w * 0.14f, h * 0.08f, w * 0.52f,
+                    Color.argb(105, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(w * 0.14f, h * 0.08f, w * 0.52f, orb1)
+
+            // Secondary complementary glow orb (bottom-right) shifted subtly in hue.
+            val hsv = FloatArray(3)
+            Color.colorToHSV(accentHex, hsv)
+            hsv[0] = (hsv[0] + 48f) % 360f
+            hsv[1] = (hsv[1] * 0.88f).coerceIn(0.25f, 1f)
+            val secondary = Color.HSVToColor(hsv)
+            val orb2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.RadialGradient(
+                    w * 0.88f, h * 0.96f, w * 0.5f,
+                    Color.argb(85, Color.red(secondary), Color.green(secondary), Color.blue(secondary)),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(w * 0.88f, h * 0.96f, w * 0.5f, orb2)
+
+            // Subtle frosted top specular sheen for real glass depth.
+            val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h * 0.48f,
+                    Color.argb(56, 255, 255, 255),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h * 0.48f, sheenPaint)
+            canvas.restore()
+
+            // Crisp 1dp-equivalent top-lit luminous rim border.
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 3.5f
+                strokeWidth = 3.2f
                 shader = LinearGradient(
                     0f, 0f, 0f, h.toFloat(),
-                    Color.argb(175, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
-                    Color.argb(65, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
+                    intArrayOf(
+                        Color.argb(185, 255, 255, 255),
+                        Color.argb(150, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
+                        Color.argb(55, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                    ),
+                    floatArrayOf(0f, 0.45f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRoundRect(rect, 56f, 56f, strokePaint)
+            canvas.drawRoundRect(rect, corner, corner, strokePaint)
             return bmp
         }
 
@@ -82,15 +133,11 @@ class GalaxyWidgetProvider : AppWidgetProvider() {
             val cfg = WidgetCatalog.load(context)
             val accent = cfg.effectiveAccent()
             val views = RemoteViews(context.packageName, R.layout.galaxy_custom_widget)
-            if (cfg.customBgStartHex != null || cfg.customBgEndHex != null || cfg.customAccentHex != null) {
-                views.setImageViewBitmap(
-                    R.id.widget_bg_image,
-                    renderCustomBackground(cfg.effectiveBgStart(), cfg.effectiveBgEnd(), accent)
-                )
-                views.setInt(R.id.widget_root, "setBackgroundResource", 0)
-            } else {
-                views.setInt(R.id.widget_root, "setBackgroundResource", cfg.theme.bgResId)
-            }
+            views.setImageViewBitmap(
+                R.id.widget_bg_image,
+                renderCustomBackground(cfg.effectiveBgStart(), cfg.effectiveBgEnd(), accent)
+            )
+            views.setInt(R.id.widget_root, "setBackgroundResource", 0)
             views.setTextViewText(R.id.widget_title, cfg.title)
             views.setTextViewText(R.id.widget_subtitle, cfg.subtitle.ifBlank { "Google & Samsung Quick Hub" })
             views.setTextColor(R.id.widget_title, accent)

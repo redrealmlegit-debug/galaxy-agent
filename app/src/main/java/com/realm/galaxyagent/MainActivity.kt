@@ -30,6 +30,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -39,11 +40,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +66,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -137,6 +144,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GalaxyAgentUI"
         private const val PREF_LIGHTWEIGHT_GLASS = "lightweight_glass"
+        private const val PREF_EXPRESSIVE_PALETTE = "expressive_palette"
+        private const val PREF_GLASS_BLUR_MODE = "glass_blur_mode"
     }
 
     private var receiverRegistered = false
@@ -225,10 +234,33 @@ class MainActivity : ComponentActivity() {
         val appUpdater = remember { AppUpdater(context.applicationContext, prefs) }
         val taskScheduler = remember { TaskScheduler(context.applicationContext) }
 
-        var activeTab by remember { mutableStateOf(AppTab.HOME) }
+        val tabs = remember { AppTab.values().toList() }
+        val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
+        val activeTab = tabs[pagerState.currentPage]
+        val homeScroll = rememberScrollState()
+        val widgetsScroll = rememberScrollState()
+        val settingsScroll = rememberScrollState()
         val recommendedLightweight = remember { isLightweightGlassRecommended(context) }
         var lightweightGlass by remember {
             mutableStateOf(prefs.getBoolean(PREF_LIGHTWEIGHT_GLASS, recommendedLightweight))
+        }
+        var expressivePalette by remember {
+            val saved = prefs.getString(PREF_EXPRESSIVE_PALETTE, ExpressivePalette.DYNAMIC.name)
+            mutableStateOf(runCatching { ExpressivePalette.valueOf(saved ?: "") }.getOrDefault(ExpressivePalette.DYNAMIC))
+        }
+        var glassBlurMode by remember {
+            val saved = prefs.getString(PREF_GLASS_BLUR_MODE, GlassBlurMode.SOFT.name)
+            mutableStateOf(runCatching { GlassBlurMode.valueOf(saved ?: "") }.getOrDefault(GlassBlurMode.SOFT))
+        }
+        val expressiveColors = rememberExpressiveColors(expressivePalette, context)
+
+        fun goToTab(target: AppTab) {
+            scope.launch {
+                pagerState.animateScrollToPage(
+                    target.ordinal,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
+                )
+            }
         }
 
         // Per-provider persistent state
@@ -406,6 +438,8 @@ class MainActivity : ComponentActivity() {
                 .putString(LlmClient.PREF_LIVE_GOAL, liveGoal.trim())
                 .putString(WakeWordManager.PREF_SPEECH_LANG, speechLang)
                 .putBoolean(PREF_LIGHTWEIGHT_GLASS, lightweightGlass)
+                .putString(PREF_EXPRESSIVE_PALETTE, expressivePalette.name)
+                .putString(PREF_GLASS_BLUR_MODE, glassBlurMode.name)
                 .apply()
             if (showFeedback) {
                 appendLog("Saved settings (provider=${llmMode.displayName}, model=${currentModel(llmMode)})")
@@ -552,7 +586,7 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(incomingCommand) {
             if (!incomingCommand.isNullOrBlank()) {
-                activeTab = AppTab.HOME
+                goToTab(AppTab.HOME)
                 commandInput = incomingCommand
                 onConsumeIncoming()
                 executeCommand(incomingCommand)
@@ -593,48 +627,50 @@ class MainActivity : ComponentActivity() {
         }
 
         val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = FrostedTokens.CyanAccent.copy(alpha = 0.85f),
+            focusedBorderColor = expressiveColors.primary.copy(alpha = 0.88f),
             unfocusedBorderColor = Color(0x36FFFFFF),
             focusedTextColor = FrostedTokens.TextHigh,
             unfocusedTextColor = FrostedTokens.TextHigh,
-            focusedLabelColor = FrostedTokens.CyanAccent,
+            focusedLabelColor = expressiveColors.primary,
             unfocusedLabelColor = FrostedTokens.TextMuted,
-            cursorColor = FrostedTokens.CyanAccent,
+            cursorColor = expressiveColors.primary,
             focusedContainerColor = Color(0x3A060B14),
             unfocusedContainerColor = Color(0x26000000)
         )
 
+        ProvideExpressiveGlass(expressiveColors) {
         Box(modifier = Modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
-            FrostedBackdrop(driftPhase = driftPhase, lightweight = lightweightGlass)
+            FrostedBackdrop(driftPhase = driftPhase, lightweight = lightweightGlass, blurMode = glassBlurMode)
 
             Scaffold(
                 containerColor = Color.Transparent,
                 bottomBar = {
                     SwipeableDockBar(
-                        activeTab = activeTab,
+                        pagerState = pagerState,
                         hasUpdate = availableUpdate != null,
-                        onSelectTab = { activeTab = it }
+                        lightweight = lightweightGlass,
+                        onSelectTab = { goToTab(it) }
                     )
                 }
             ) { innerPadding ->
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = {
-                        val forward = targetState.ordinal >= initialState.ordinal
-                        val enterOffset: (Int) -> Int = { if (forward) it / 5 else -it / 5 }
-                        val exitOffset: (Int) -> Int = { if (forward) -it / 5 else it / 5 }
-                        (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 360f), enterOffset) +
-                            fadeIn(tween(180))) togetherWith
-                            (slideOutHorizontally(spring(dampingRatio = 0.86f, stiffness = 360f), exitOffset) +
-                                fadeOut(tween(140)))
-                    },
-                    label = "tabSwitch"
-                ) { tab ->
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 2,
+                    userScrollEnabled = true,
+                    key = { tabs[it].ordinal },
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val tab = tabs[page]
+                    val pageScroll = when (tab) {
+                        AppTab.HOME -> homeScroll
+                        AppTab.WIDGETS -> widgetsScroll
+                        AppTab.SETTINGS -> settingsScroll
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(pageScroll)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -948,6 +984,7 @@ class MainActivity : ComponentActivity() {
                             FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FrostedPill("Draw Horse") { commandInput = "draw a horse"; executeCommand("draw a horse") }
                                     FrostedPill("Draw Cat") { commandInput = "draw a cat"; executeCommand("draw a cat") }
                                     FrostedPill("BDTS Maps") { commandInput = "show BDTS on the map"; executeCommand("show BDTS on the map") }
                                     FrostedPill("Nashik→NDB") { commandInput = "nashik to ndb distance"; executeCommand("nashik to ndb distance") }
@@ -1125,32 +1162,79 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(24.dp))
+                                        .clip(RoundedCornerShape(28.dp))
                                         .background(Brush.linearGradient(listOf(widgetBgStart, widgetBgEnd)))
-                                        .border(1.2.dp, themeAccent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                                        .border(
+                                            1.2.dp,
+                                            Brush.verticalGradient(
+                                                listOf(Color(0x99FFFFFF), themeAccent.copy(alpha = 0.72f), themeAccent.copy(alpha = 0.22f))
+                                            ),
+                                            RoundedCornerShape(28.dp)
+                                        )
                                 ) {
-                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    // Ambient glow orbs & frosted top sheen matching the home-screen widget renderer.
+                                    Canvas(modifier = Modifier.matchParentSize()) {
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(themeAccent.copy(alpha = 0.36f), Color.Transparent),
+                                                center = Offset(size.width * 0.14f, size.height * 0.10f),
+                                                radius = size.width * 0.54f
+                                            ),
+                                            radius = size.width * 0.54f,
+                                            center = Offset(size.width * 0.14f, size.height * 0.10f)
+                                        )
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(expressiveColors.secondary.copy(alpha = 0.28f), Color.Transparent),
+                                                center = Offset(size.width * 0.88f, size.height * 0.94f),
+                                                radius = size.width * 0.50f
+                                            ),
+                                            radius = size.width * 0.50f,
+                                            center = Offset(size.width * 0.88f, size.height * 0.94f)
+                                        )
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(Color(0x36FFFFFF), Color.Transparent),
+                                                startY = 0f,
+                                                endY = size.height * 0.46f
+                                            )
+                                        )
+                                    }
+                                    Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(widgetTitle.ifBlank { "Galaxy Agent" }, color = themeAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(widgetSubtitle.ifBlank { "Google & Samsung Quick Hub" }, color = FrostedTokens.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(widgetTitle.ifBlank { "Galaxy Agent" }, color = themeAccent, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(widgetSubtitle.ifBlank { "Google & Samsung Quick Hub" }, color = Color(0xFFD0DCF0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Surface(color = Color(0x28FFFFFF), shape = RoundedCornerShape(12.dp)) {
-                                                    Text("Mic", color = FrostedTokens.MintAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                Surface(
+                                                    color = Color(0x30FFFFFF),
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier.border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(50))
+                                                ) {
+                                                    Text("Mic", color = FrostedTokens.MintAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
                                                 }
-                                                Surface(color = Color(0x28FFFFFF), shape = RoundedCornerShape(12.dp)) {
-                                                    Text("Live", color = FrostedTokens.CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                Surface(
+                                                    color = themeAccent.copy(alpha = 0.24f),
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier.border(0.8.dp, themeAccent.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                                ) {
+                                                    Text("Live", color = themeAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
                                                 }
                                             }
                                         }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                             for (i in 0 until 4) {
                                                 val s = previewShortcuts.getOrNull(i)
-                                                Surface(
-                                                    color = Color(0x22FFFFFF),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    modifier = Modifier.weight(1f).border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(12.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(
+                                                            Brush.verticalGradient(listOf(Color(0x32FFFFFF), Color(0x16FFFFFF)))
+                                                        )
+                                                        .border(0.9.dp, Color(0x46FFFFFF), RoundedCornerShape(16.dp)),
+                                                    contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
                                                         s?.first ?: "—",
@@ -1159,7 +1243,7 @@ class MainActivity : ComponentActivity() {
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp)
                                                     )
                                                 }
                                             }
@@ -1394,13 +1478,52 @@ class MainActivity : ComponentActivity() {
                             }
 
                             // Vision, Live, Overlay & Display Card
-                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 2) {
+                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 2) {
                                 Text("Vision, Live & Visuals", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate, Gallery & sparse screens", useVision) { useVision = it; saveSettings(false) }
                                 SettingSwitchRow("Unlimited Steps Mode", "No 60-step cap — play games or run endless loops until Stop", unlimitedSteps) { unlimitedSteps = it; saveSettings(false) }
                                 SettingSwitchRow("Show On-Screen Action / Fill Pill", "Shows active step & text fills over other apps", showActionPill) { showActionPill = it; saveSettings(false) }
                                 SettingSwitchRow("Auto-Act in Live Mode", "Executes actions toward your Live Goal", liveAutoAct) { liveAutoAct = it; saveSettings(false) }
-                                SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Reduces blur for extra FPS/battery", lightweightGlass) { lightweightGlass = it; saveSettings(false) }
+                                SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Disables live blur for extra FPS/battery", lightweightGlass) { lightweightGlass = it; saveSettings(false) }
+                                Text("Expressive Tonal Theme", color = FrostedTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ExpressivePalette.values().forEach { pal ->
+                                        FilterChip(
+                                            selected = expressivePalette == pal,
+                                            onClick = {
+                                                expressivePalette = pal
+                                                saveSettings(false)
+                                                appendLog("Theme set to ${pal.displayName}")
+                                            },
+                                            label = { Text(pal.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.28f),
+                                                selectedLabelColor = expressiveColors.primary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Glass Blur:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
+                                    GlassBlurMode.values().forEach { bm ->
+                                        FilterChip(
+                                            selected = glassBlurMode == bm,
+                                            onClick = {
+                                                glassBlurMode = bm
+                                                if (bm != GlassBlurMode.OFF && lightweightGlass) lightweightGlass = false
+                                                saveSettings(false)
+                                                appendLog("Real-time glass blur set to ${bm.displayName}")
+                                            },
+                                            label = { Text(bm.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.tertiary.copy(alpha = 0.26f),
+                                                selectedLabelColor = expressiveColors.tertiary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
                                 OutlinedTextField(value = liveGoal, onValueChange = { liveGoal = it; saveSettings(false) }, label = { Text("Default Live Goal") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Live Interval:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
@@ -1409,7 +1532,7 @@ class MainActivity : ComponentActivity() {
                                             selected = liveIntervalSec == sec,
                                             onClick = { liveIntervalSec = sec; saveSettings(false) },
                                             label = { Text("${sec}s", fontSize = 11.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f), selectedLabelColor = FrostedTokens.CyanAccent, labelColor = FrostedTokens.TextMuted)
+                                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = expressiveColors.primary.copy(alpha = 0.25f), selectedLabelColor = expressiveColors.primary, labelColor = FrostedTokens.TextMuted)
                                         )
                                     }
                                 }
@@ -1682,64 +1805,71 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
     }
 
     @Composable
     private fun SwipeableDockBar(
-        activeTab: AppTab,
+        pagerState: PagerState,
         hasUpdate: Boolean,
+        lightweight: Boolean,
         onSelectTab: (AppTab) -> Unit
     ) {
         val tabs = remember { AppTab.values().toList() }
+        val palette = LocalExpressiveColors.current
         val haptic = LocalHapticFeedback.current
         val density = LocalDensity.current
         var dragging by remember { mutableStateOf(false) }
         var dragPosPx by remember { mutableFloatStateOf(0f) }
-        var lastHapticIndex by remember { mutableIntStateOf(activeTab.ordinal) }
+        var lastHapticIndex by remember { mutableIntStateOf(pagerState.currentPage) }
+
+        val capsuleLift by animateFloatAsState(
+            targetValue = if (dragging) 1.06f else 1f,
+            animationSpec = FrostedTokens.PressSpring,
+            label = "dockLift"
+        )
+
+        val dockShape = remember { RoundedCornerShape(50) }
+        val dockBg = remember(palette, lightweight) {
+            Brush.verticalGradient(
+                if (lightweight) listOf(Color(0xE0111622), Color(0xEC080C14))
+                else listOf(palette.surfaceTop, Color(0xCF0A101E))
+            )
+        }
+        val dockBorder = remember(palette) {
+            Brush.verticalGradient(listOf(palette.borderTop, Color(0x28FFFFFF)))
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x36FFFFFF), Color(0xD80A101E))
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x26FFFFFF))),
-                        RoundedCornerShape(50)
-                    )
+                    .height(58.dp)
+                    .clip(dockShape)
+                    .background(dockBg)
+                    .border(1.dp, dockBorder, dockShape)
                     .padding(5.dp)
             ) {
                 val itemWidth = maxWidth / tabs.size
                 val itemWidthPx = with(density) { itemWidth.toPx().coerceAtLeast(1f) }
                 val totalTravelPx = itemWidthPx * (tabs.size - 1)
-                val targetIndex = activeTab.ordinal
-                val targetAccent = when (activeTab) {
-                    AppTab.HOME -> FrostedTokens.CyanAccent
-                    AppTab.WIDGETS -> FrostedTokens.MintAccent
-                    AppTab.SETTINGS -> if (hasUpdate) FrostedTokens.GreenAccent else FrostedTokens.VioletAccent
-                }
-
-                val restingOffset by animateDpAsState(
-                    targetValue = itemWidth * targetIndex,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-                    label = "dockCapsuleOffset"
-                )
-                val activeOffset = if (dragging) {
-                    with(density) { dragPosPx.coerceIn(0f, totalTravelPx).toDp() }
+                val livePage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, (tabs.size - 1).toFloat())
+                val highlightedIndex = if (dragging) {
+                    ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
                 } else {
-                    restingOffset
+                    pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+                }
+                val targetAccent = when (tabs[highlightedIndex]) {
+                    AppTab.HOME -> palette.primary
+                    AppTab.WIDGETS -> palette.tertiary
+                    AppTab.SETTINGS -> if (hasUpdate) FrostedTokens.GreenAccent else palette.secondary
                 }
 
                 Box(
@@ -1752,7 +1882,7 @@ class MainActivity : ComponentActivity() {
                                     dragPosPx = (startOffset.x - itemWidthPx * 0.5f).coerceIn(0f, totalTravelPx)
                                     val idx = ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
                                     lastHapticIndex = idx
-                                    if (tabs[idx] != activeTab) onSelectTab(tabs[idx])
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
@@ -1761,7 +1891,6 @@ class MainActivity : ComponentActivity() {
                                     if (idx != lastHapticIndex) {
                                         lastHapticIndex = idx
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectTab(tabs[idx])
                                     }
                                 },
                                 onDragEnd = {
@@ -1773,35 +1902,42 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                 ) {
-                    // Sliding translucent luminous capsule indicator
+                    // GPU-translated luminous expressive capsule (zero layout pass per frame!)
                     Box(
                         modifier = Modifier
-                            .offset(x = activeOffset)
                             .width(itemWidth)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(50))
+                            .graphicsLayer {
+                                translationX = if (dragging) dragPosPx.coerceIn(0f, totalTravelPx) else livePage * itemWidthPx
+                                scaleX = capsuleLift
+                                scaleY = capsuleLift
+                            }
+                            .clip(dockShape)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(targetAccent.copy(alpha = 0.34f), targetAccent.copy(alpha = 0.16f))
+                                    listOf(targetAccent.copy(alpha = 0.40f), targetAccent.copy(alpha = 0.16f))
                                 )
                             )
                             .border(
                                 1.dp,
-                                Brush.verticalGradient(listOf(Color(0x99FFFFFF), targetAccent.copy(alpha = 0.7f))),
-                                RoundedCornerShape(50)
+                                Brush.verticalGradient(listOf(Color(0xB8FFFFFF), targetAccent.copy(alpha = 0.80f))),
+                                dockShape
                             )
                     )
 
                     Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                        tabs.forEach { tab ->
-                            val selected = activeTab == tab
+                        tabs.forEachIndexed { idx, tab ->
+                            val selected = highlightedIndex == idx
                             val label = if (tab == AppTab.SETTINGS && hasUpdate) "Settings •" else tab.label
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable {
+                                    .clip(dockShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectTab(tab)
                                     },
@@ -1824,6 +1960,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SettingSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        val accent = LocalExpressiveColors.current.primary
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(title, color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -1832,7 +1969,7 @@ class MainActivity : ComponentActivity() {
             Switch(
                 checked = checked,
                 onCheckedChange = onChange,
-                colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.CyanAccent, checkedTrackColor = FrostedTokens.CyanAccent.copy(alpha = 0.35f))
+                colors = SwitchDefaults.colors(checkedThumbColor = accent, checkedTrackColor = accent.copy(alpha = 0.35f))
             )
         }
     }

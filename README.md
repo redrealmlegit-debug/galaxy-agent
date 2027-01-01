@@ -129,17 +129,19 @@ adb shell am broadcast \
 - `"open YouTube Morphe"` → punctuation-insensitive fuzzy matching launches `app.morphe.android.youtube` directly (never jumps to Play Store).
 - `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or One UI App Drawer Search bar below (never opens Play Store).
 - `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts the stopwatch or timer (never searches Google).
-- `"draw 400 + 200 on the screen"` / `"draw a cat"` / `"draw a star"` → animates stroke-by-stroke vector sketches (built-in cat/house/smiley/sun/fish/flower + AI line art) and bold glowing math cards directly on screen.
+- `"draw 400 + 200 on the screen"` / `"draw a horse"` / `"draw a cat"` → smooth Bézier stroke-by-stroke vector sketches (`horse`, `dog`, `cat`, `car`, `bird`, `rocket`, `tree`, `butterfly`, `house`, `smiley`, `sun`, `fish`, `flower` + AI line art) and bold glowing math cards directly on screen.
 - `"point at the download button"` → prefers an animated glowing **box** around the target.
 - `"show BDTS on the map"` → understands Indian railway codes & slangs (`BDTS` → Bandra Terminus, `NDB` → Nandurbar, `NK`/`NSK` → Nashik, `CSMT`, `LTT`, etc.) and launches Google Maps directly.
 - `"nashik to ndb distance"` → asks your configured AI API first and displays the answer; falls back to Google Search with an animated box around the answer area.
-- `"set reminder buy milk"` → opens **Samsung Reminder**, taps the bottom search/add bar first, fills details, and saves.
+- `"set a reminder for tomorrow at 10 pm"` → opens **Samsung Reminder**, taps the bottom bar, fills details, and completes multi-stage **Set / Done / Save / Tick (`✓`)** confirmation.
 - `"remember I prefer Poweramp"` / `"forget Poweramp"` → manages persistent memories under **Settings → Memory**.
+- `"open VidMate and download ..."` → forces high-res visual-first screenshots (`1080px`) + anti-repeat-tap guard to pick the exact video download tray icon instead of duplicate/ad download agents.
 - `"open offline games and play the first game in easy mode and win the first match"` → falls back to **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) if needed, and uses Vision AI multi-step control (`multi_tap` supported for Easter Eggs too).
 - `"set continuous alarms from 4 am to 10 am with an interval of 5 minutes, repeating every day"` → creates all daily alarms automatically via Clock.
 - `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
 - **Voice, Hindi & Wispr Flow**: pick **English (IN)**, **Hindi (हिन्दी)**, or **Auto** in **Settings**, or launch **Wispr Flow** (`com.wispr.flowapp`).
-- **AI Custom Widgets**: swipe the bottom dock (`Home` | `Widgets` | `Settings`) to **Widgets**, describe a style & apps in plain English, and let AI generate custom dark gradients and shortcuts integrated with **Google Apps** & **Samsung Apps**.
+- **Fluid Dock, Real-Time Blur & Expressive Tonal Themes**: swipe effortlessly across `Home` | `Widgets` | `Settings` with a kept-alive `HorizontalPager` and GPU-accelerated floating dock; pick **Dynamic Tonal** (wallpaper-derived Android 12+), **Aurora Cyan**, **Pixel Lavender**, **Sage Mint**, or **Warm Coral** plus **Glass Blur** (`Off` / `Soft` / `Deep`) in **Settings**.
+- **AI Custom Widgets**: describe a style & apps in plain English inside **Widgets** — renders multi-layered ambient glow orbs, specular glass sheen, and shortcuts integrated with **Google Apps** & **Samsung Apps**.
 
 ---
 

@@ -276,16 +276,29 @@ class ScreenAnnotationView(context: Context) : View(context) {
             labelBgPaint.color = Color.parseColor("#E0070C18")
         }
 
-        strokePaint.strokeWidth = dp(4.0f)
-        glowPaint.strokeWidth = dp(10.0f)
+        strokePaint.strokeWidth = dp(4.2f)
+        glowPaint.strokeWidth = dp(10.5f)
         for ((idx, poly) in strokes.withIndex()) {
             if (poly.size < 2) continue
             val segProgress = (revealedStrokes - idx).coerceIn(0f, 1f)
             if (segProgress <= 0f) break
             path.reset()
-            path.moveTo(poly[0].first * scaleX, poly[0].second * scaleY)
-            for (i in 1 until poly.size) {
-                path.lineTo(poly[i].first * scaleX, poly[i].second * scaleY)
+            val x0 = poly[0].first * scaleX
+            val y0 = poly[0].second * scaleY
+            path.moveTo(x0, y0)
+            if (poly.size >= 4) {
+                for (i in 1 until poly.size - 1) {
+                    val cx = poly[i].first * scaleX
+                    val cy = poly[i].second * scaleY
+                    val nx = poly[i + 1].first * scaleX
+                    val ny = poly[i + 1].second * scaleY
+                    path.quadTo(cx, cy, (cx + nx) * 0.5f, (cy + ny) * 0.5f)
+                }
+                path.lineTo(poly.last().first * scaleX, poly.last().second * scaleY)
+            } else {
+                for (i in 1 until poly.size) {
+                    path.lineTo(poly[i].first * scaleX, poly[i].second * scaleY)
+                }
             }
             drawAnimatedPath(canvas, path, segProgress)
         }
@@ -407,7 +420,14 @@ object SketchPresets {
     fun byName(raw: String): List<List<Pair<Float, Float>>>? {
         val k = raw.lowercase()
         return when {
+            k.contains("horse") || k.contains("pony") || k.contains("stallion") || k.contains("mare") || k.contains("unicorn") -> horse()
+            k.contains("dog") || k.contains("puppy") -> dog()
             k.contains("cat") || k.contains("kitty") || k.contains("kitten") -> cat()
+            k.contains("car") || k.contains("vehicle") || k.contains("sedan") -> car()
+            k.contains("bird") || k.contains("pigeon") || k.contains("sparrow") || k.contains("crow") -> bird()
+            k.contains("rocket") || k.contains("spaceship") -> rocket()
+            k.contains("tree") -> tree()
+            k.contains("butterfly") -> butterfly()
             k.contains("house") || k.contains("home") -> house()
             k.contains("smiley") || k.contains("smile") || k.contains("happy face") || k.contains("emoji") -> smiley()
             k.contains("sun") -> sun()
@@ -505,4 +525,134 @@ object SketchPresets {
             listOf(500f to 540f, 500f to 730f)
         )
     }
+
+    /** Recognizable side-profile horse silhouette with arched neck, mane, jointed legs, hooves, and flowing tail. */
+    private fun horse(): List<List<Pair<Float, Float>>> = listOf(
+        // Forehead, bridge of nose, muzzle, and lower jaw
+        listOf(306f to 268f, 272f to 292f, 238f to 342f, 206f to 392f, 208f to 424f, 234f to 434f, 274f to 416f, 300f to 382f, 314f to 346f),
+        // Front pointed ear
+        listOf(306f to 268f, 298f to 206f, 326f to 248f),
+        // Back pointed ear
+        listOf(326f to 248f, 336f to 204f, 356f to 256f),
+        // Eye & nostril
+        arcCircle(279f, 316f, 9f, 9f, 12),
+        arcCircle(224f, 400f, 6f, 5f, 10),
+        // Arched neck crest -> withers -> back -> rounded croup/rump
+        listOf(356f to 256f, 406f to 292f, 452f to 356f, 484f to 410f, 566f to 420f, 662f to 404f, 728f to 430f, 756f to 480f),
+        // Flowing mane strands along the crest
+        listOf(354f to 262f, 384f to 252f, 412f to 274f, 444f to 288f),
+        listOf(378f to 284f, 414f to 284f, 442f to 312f, 466f to 326f),
+        listOf(408f to 316f, 440f to 324f, 468f to 352f, 488f to 372f),
+        // Throat -> muscular chest -> belly -> flank
+        listOf(314f to 346f, 326f to 408f, 336f to 476f, 366f to 534f, 440f to 560f, 558f to 562f, 656f to 544f, 694f to 514f),
+        // Front near leg + hoof (forward stride)
+        listOf(386f to 534f, 370f to 618f, 354f to 708f, 342f to 742f),
+        listOf(326f to 742f, 360f to 742f),
+        // Front far leg + hoof
+        listOf(426f to 550f, 422f to 628f, 428f to 708f, 420f to 742f),
+        listOf(404f to 742f, 438f to 742f),
+        // Hind near leg with hock + hoof
+        listOf(666f to 530f, 686f to 592f, 706f to 648f, 684f to 712f, 672f to 742f),
+        listOf(656f to 742f, 690f to 742f),
+        // Hind far leg with hock + hoof
+        listOf(722f to 506f, 746f to 584f, 760f to 644f, 748f to 710f, 738f to 742f),
+        listOf(722f to 742f, 756f to 742f),
+        // Sweeping layered tail
+        listOf(748f to 462f, 796f to 488f, 826f to 558f, 820f to 640f),
+        listOf(754f to 476f, 788f to 522f, 798f to 590f, 790f to 652f),
+        listOf(746f to 486f, 770f to 540f, 772f to 606f)
+    )
+
+    private fun dog(): List<List<Pair<Float, Float>>> = listOf(
+        // Head + snout
+        listOf(300f to 360f, 240f to 382f, 218f to 416f, 244f to 442f, 308f to 442f, 344f to 404f, 326f to 360f),
+        // Floppy ear
+        listOf(314f to 362f, 356f to 372f, 366f to 448f, 336f to 456f, 324f to 410f),
+        // Eye & nose
+        arcCircle(292f, 388f, 8f, 8f, 12),
+        arcCircle(228f, 404f, 8f, 7f, 10),
+        // Body back & chest
+        listOf(344f to 404f, 412f to 424f, 560f to 420f, 672f to 428f, 704f to 468f),
+        listOf(336f to 456f, 370f to 524f, 466f to 544f, 608f to 538f, 682f to 512f),
+        // Legs
+        listOf(388f to 522f, 384f to 662f, 360f to 662f),
+        listOf(428f to 532f, 434f to 662f, 412f to 662f),
+        listOf(626f to 526f, 636f to 662f, 614f to 662f),
+        listOf(672f to 506f, 692f to 662f, 670f to 662f),
+        // Wagging tail
+        listOf(698f to 452f, 756f to 388f, 784f to 326f)
+    )
+
+    private fun car(): List<List<Pair<Float, Float>>> = listOf(
+        // Sleek body silhouette
+        listOf(180f to 560f, 198f to 492f, 310f to 472f, 396f to 382f, 604f to 380f, 696f to 470f, 816f to 494f, 826f to 560f),
+        // Base line between wheels
+        listOf(180f to 560f, 260f to 560f),
+        listOf(380f to 560f, 620f to 560f),
+        listOf(740f to 560f, 826f to 560f),
+        // Windows
+        listOf(342f to 468f, 412f to 398f, 504f to 398f, 504f to 468f, 342f to 468f),
+        listOf(524f to 398f, 594f to 398f, 668f to 468f, 524f to 468f, 524f to 398f),
+        // Wheels & rims
+        arcCircle(320f, 560f, 60f, 60f, 24),
+        arcCircle(320f, 560f, 28f, 28f, 16),
+        arcCircle(680f, 560f, 60f, 60f, 24),
+        arcCircle(680f, 560f, 28f, 28f, 16)
+    )
+
+    private fun bird(): List<List<Pair<Float, Float>>> = listOf(
+        // Body
+        arcCircle(500f, 470f, 155f, 108f, 28),
+        // Head & beak
+        arcCircle(358f, 392f, 76f, 72f, 22),
+        listOf(286f to 382f, 214f to 396f, 288f to 416f),
+        arcCircle(342f, 376f, 10f, 10f, 12),
+        // Wing
+        listOf(428f to 450f, 514f to 404f, 606f to 468f, 508f to 522f, 428f to 450f),
+        // Tail feathers
+        listOf(646f to 450f, 774f to 382f, 748f to 472f, 782f to 526f, 648f to 488f),
+        // Legs
+        listOf(478f to 574f, 468f to 666f, 434f to 676f),
+        listOf(528f to 574f, 524f to 666f, 492f to 676f)
+    )
+
+    private fun rocket(): List<List<Pair<Float, Float>>> = listOf(
+        // Fuselage & nose
+        listOf(500f to 200f, 412f to 342f, 412f to 606f, 588f to 606f, 588f to 342f, 500f to 200f),
+        // Nose band
+        listOf(422f to 326f, 578f to 326f),
+        // Porthole window
+        arcCircle(500f, 426f, 46f, 46f, 22),
+        arcCircle(500f, 426f, 28f, 28f, 18),
+        // Left & right fins
+        listOf(412f to 492f, 316f to 604f, 412f to 596f),
+        listOf(588f to 492f, 684f to 604f, 588f to 596f),
+        // Exhaust flame
+        listOf(446f to 612f, 468f to 702f, 500f to 758f, 534f to 700f, 554f to 612f)
+    )
+
+    private fun tree(): List<List<Pair<Float, Float>>> = listOf(
+        // Trunk
+        listOf(458f to 748f, 472f to 510f),
+        listOf(542f to 748f, 528f to 510f),
+        listOf(432f to 748f, 568f to 748f),
+        // Cloud-like rounded canopy
+        arcCircle(500f, 356f, 134f, 118f, 26),
+        arcCircle(376f, 434f, 102f, 88f, 22),
+        arcCircle(624f, 434f, 102f, 88f, 22)
+    )
+
+    private fun butterfly(): List<List<Pair<Float, Float>>> = listOf(
+        // Body
+        arcCircle(500f, 490f, 22f, 148f, 20),
+        // Antennae
+        listOf(490f to 348f, 438f to 260f),
+        listOf(510f to 348f, 562f to 260f),
+        // Upper wings
+        listOf(480f to 432f, 344f to 300f, 226f to 378f, 286f to 506f, 478f to 492f),
+        listOf(520f to 432f, 656f to 300f, 774f to 378f, 714f to 506f, 522f to 492f),
+        // Lower wings
+        listOf(478f to 508f, 304f to 534f, 294f to 656f, 418f to 678f, 480f to 580f),
+        listOf(522f to 508f, 696f to 534f, 706f to 656f, 582f to 678f, 520f to 580f)
+    )
 }
