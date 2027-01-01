@@ -126,11 +126,15 @@ adb shell am broadcast \
 ## 🎯 Example Commands
 
 - `"open Gallery"` → launches Samsung Gallery directly (never clicks a home-screen Gemini widget).
+- `"find WhatsApp"` → searches via **Samsung Finder** (app-drawer search fallback, then Play Store — never Google web search).
+- `"start a 10-minute timer"` → starts a 10m timer directly in **Clock**.
+- `"set continuous alarms from 4 am to 10 am with an interval of 5 minutes, repeating every day"` → creates all daily alarms automatically via Clock.
+- `"play 10,000 offline games"` / `"play watersort puzzle"` → launches the game and starts **Puzzle / WaterSort** Game Mode automatically.
+- `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
 - `"Open Samsung Gallery, go to Camera, select top 4 photos in reverse order, create PDF, share via WhatsApp to <contact>"`
 - `"play music"` or `"play <song name>"` → opens and plays directly in **Poweramp**.
 - `"turn on mobile hotspot"` / `"turn on mobile data"` / `"toggle flashlight"`
-- `"open VidMate and download the top video"` → automatically uses screenshots to locate the Download button.
-- Enable **Game Mode** → plays *Subway Surfers* in **Turbo Reflex** or runs an **AI Vision** loop on idle/farming games.
+- Enable **Game Mode** → plays *Subway Surfers* in **Turbo Reflex**, *Water Sort / Offline Games* in **Puzzle / WaterSort**, or any game via **AI Vision**.
 
 ---
 

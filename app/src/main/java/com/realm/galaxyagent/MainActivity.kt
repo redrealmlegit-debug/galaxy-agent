@@ -817,6 +817,9 @@ class MainActivity : ComponentActivity() {
 
                             // Game Mode Card
                             val gameActive = busState.isRunning && busState.message.startsWith("Game")
+                            var gameStrategy by remember {
+                                mutableStateOf(if (gameUseAi) GameModeStrategy.AI_VISION else GameModeStrategy.TURBO_REFLEX)
+                            }
                             FrostedSurfaceCard(
                                 accentColor = if (gameActive) FrostedTokens.GreenAccent else FrostedTokens.VioletAccent,
                                 lightweight = lightweightGlass,
@@ -825,7 +828,7 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("Game Mode", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                        Text("Continuous grind & auto-retry (Subway Surfers, idle games)", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                        Text("Subway Surfers, 10,000 Offline Games, WaterSort & idle games", color = FrostedTokens.TextMuted, fontSize = 11.sp)
                                     }
                                     Button(
                                         shape = RoundedCornerShape(50),
@@ -840,8 +843,8 @@ class MainActivity : ComponentActivity() {
                                                 OverlayService.stopGameMode(context)
                                                 appendLog("Stopping Game Mode...")
                                             } else {
-                                                OverlayService.startGameMode(context, gameHint.trim())
-                                                appendLog("Started Game Mode (${if (gameUseAi) "AI Vision" else "Turbo Reflex"}, ${gameIntervalMs}ms)")
+                                                OverlayService.startGameMode(context, gameHint.trim(), gameStrategy.name)
+                                                appendLog("Started Game Mode (${gameStrategy.label}, ${gameIntervalMs}ms)")
                                             }
                                         }
                                     ) {
@@ -849,26 +852,27 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    FilterChip(
-                                        selected = !gameUseAi,
-                                        onClick = { gameUseAi = false; saveSettings(false) },
-                                        label = { Text("Turbo Reflex", fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f),
-                                            selectedLabelColor = FrostedTokens.CyanAccent,
-                                            labelColor = FrostedTokens.TextMuted
+                                    GameModeStrategy.values().forEach { strat ->
+                                        val stratColor = when (strat) {
+                                            GameModeStrategy.TURBO_REFLEX -> FrostedTokens.CyanAccent
+                                            GameModeStrategy.PUZZLE_SMART -> FrostedTokens.MintAccent
+                                            GameModeStrategy.AI_VISION -> FrostedTokens.VioletAccent
+                                        }
+                                        FilterChip(
+                                            selected = gameStrategy == strat,
+                                            onClick = {
+                                                gameStrategy = strat
+                                                gameUseAi = strat != GameModeStrategy.TURBO_REFLEX
+                                                saveSettings(false)
+                                            },
+                                            label = { Text(strat.label, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = stratColor.copy(alpha = 0.25f),
+                                                selectedLabelColor = stratColor,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
                                         )
-                                    )
-                                    FilterChip(
-                                        selected = gameUseAi,
-                                        onClick = { gameUseAi = true; saveSettings(false) },
-                                        label = { Text("AI Vision", fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = FrostedTokens.VioletAccent.copy(alpha = 0.25f),
-                                            selectedLabelColor = FrostedTokens.VioletAccent,
-                                            labelColor = FrostedTokens.TextMuted
-                                        )
-                                    )
+                                    }
                                     listOf(350L, 550L, 1000L, 2000L).forEach { ms ->
                                         FilterChip(
                                             selected = gameIntervalMs == ms,
@@ -885,8 +889,8 @@ class MainActivity : ComponentActivity() {
                                 OutlinedTextField(
                                     value = gameHint,
                                     onValueChange = { gameHint = it },
-                                    label = { Text("Game name / goal (optional for AI Vision)") },
-                                    placeholder = { Text("e.g. Subway Surfers, The Farmer Was Replaced") },
+                                    label = { Text("Game name / goal (optional for Puzzle & AI Vision)") },
+                                    placeholder = { Text("e.g. Water Sort Puzzle, 10,000 Offline Games, Subway Surfers") },
                                     singleLine = true,
                                     colors = fieldColors,
                                     shape = RoundedCornerShape(14.dp),
@@ -899,6 +903,13 @@ class MainActivity : ComponentActivity() {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FrostedPill("Play Music") { commandInput = "play music"; executeCommand("play music") }
+                                    FrostedPill("Offline Games") { commandInput = "play 10,000 offline games"; executeCommand("play 10,000 offline games") }
+                                    FrostedPill("WaterSort") { commandInput = "play watersort puzzle"; executeCommand("play watersort puzzle") }
+                                    FrostedPill("10m Timer") { commandInput = "start a 10-minute timer"; executeCommand("start a 10-minute timer") }
+                                    FrostedPill("Finder") { commandInput = "open Samsung Finder"; executeCommand("open Samsung Finder") }
+                                    FrostedPill("MovieBox") {
+                                        commandInput = "open MovieBox and download MOVIE_NAME in 1080p or lower, check View Download, and if it fails open Telegram X iPopcorn bot and download 1080p or lower near 2 GB"
+                                    }
                                     FrostedPill("Gallery") { commandInput = "open Gallery"; executeCommand("open Gallery") }
                                     FrostedPill("Subway") { commandInput = "open Subway Surfers"; executeCommand("open Subway Surfers") }
                                     FrostedPill("Data ON") { executeCommand("turn on mobile data") }

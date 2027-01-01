@@ -4,6 +4,8 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.util.Log
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -110,7 +112,8 @@ class AgentExecutor(
         private const val MAX_STEPS = 60
         private val VISION_PRIORITY_PACKAGES = listOf(
             "vidmate", "youtube", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
-            "gallery", "photos", "camera", "pdf", "files", "myfiles", "subway", "surfer", "game", "farmer"
+            "gallery", "photos", "camera", "pdf", "files", "myfiles", "subway", "surfer", "game", "farmer",
+            "moviebox", "oneroom", "challegram", "telegram", "clock", "offlinegames", "offline", "watersort", "water.sort", "puzzle"
         )
     }
 
@@ -140,6 +143,54 @@ class AgentExecutor(
         AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
 
         try {
+            val directTimer = parseDirectTimerCommand(command)
+            if (directTimer != null) {
+                onLog("Direct Clock timer: ${directTimer.durationMs / 1000L}s")
+                return executeAction(directTimer, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directAlarms = parseDirectContinuousAlarmsCommand(command)
+            if (directAlarms != null) {
+                onLog("Direct Clock alarms: \"${directAlarms.text}\"")
+                return executeAction(directAlarms, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directGame = parseDirectGameCommand(command)
+            if (directGame != null) {
+                onLog("Direct Game Mode launch: \"${directGame.target}\"")
+                return executeAction(directGame, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.LIVE else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directFindApp = parseDirectFindAppCommand(command)
+            if (directFindApp != null) {
+                onLog("Direct Samsung Finder search: \"${directFindApp.target}\"")
+                return executeAction(directFindApp, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
             val directMusic = parseDirectMusicCommand(command)
             if (directMusic != null) {
                 onLog("Direct Poweramp music: \"${directMusic.target}\"")
@@ -453,6 +504,52 @@ class AgentExecutor(
                 val res = withContext(Dispatchers.Main) { appLauncher.openApp(action.target) }
                 onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
                 ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "find_app", "search_app" -> {
+                val res = withContext(Dispatchers.IO) { appLauncher.findApp(action.target.ifBlank { action.text }) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "set_timer", "timer" -> {
+                val seconds = ((action.durationMs / 1000L).toInt()).coerceAtLeast(1)
+                val label = action.target.ifBlank { "Galaxy Timer" }
+                val res = withContext(Dispatchers.Main) { appLauncher.startTimer(seconds, label) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "set_alarm", "alarm" -> {
+                val h = action.x.toInt().coerceIn(0, 23)
+                val m = action.y.toInt().coerceIn(0, 59)
+                val days = if (action.text.contains("daily", true) || action.text.contains("every day", true)) {
+                    arrayListOf(Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY)
+                } else null
+                val ok = withContext(Dispatchers.Main) {
+                    appLauncher.setSingleAlarm(h, m, days, action.target.ifBlank { "Galaxy Alarm" }, skipUi = false)
+                }
+                val msg = if (ok) String.format(Locale.US, "Set alarm for %02d:%02d", h, m) else "Could not open Clock to set alarm"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "set_alarms", "continuous_alarms" -> executeContinuousAlarms(action.text.ifBlank { action.target }, onLog)
+            "play_game", "launch_game" -> {
+                val gameQuery = action.target.ifBlank { action.text }.ifBlank { "10,000 Offline Games" }
+                val launchRes = withContext(Dispatchers.Main) { appLauncher.openApp(gameQuery) }
+                onLog(if (launchRes.success) "Launched game: ${launchRes.message}" else "Game launch fallback: ${launchRes.message}")
+                if (launchRes.success) {
+                    val lower = gameQuery.lowercase()
+                    val strategy = if (lower.contains("subway") || lower.contains("surfer") || lower.contains("temple")) {
+                        GameModeStrategy.TURBO_REFLEX
+                    } else {
+                        GameModeStrategy.PUZZLE_SMART
+                    }
+                    delay(2200L)
+                    OverlayService.startGameMode(context, gameQuery, strategy.name)
+                    val msg = "Launched $gameQuery & started Game Mode (${strategy.label})"
+                    onLog(msg)
+                    ExecutionResult(true, msg, launchRes.packageName ?: "")
+                } else {
+                    ExecutionResult(false, launchRes.message)
+                }
             }
             "open_settings", "settings" -> {
                 val res = withContext(Dispatchers.Main) { appLauncher.openSettingsScreen(action.target) }
@@ -877,10 +974,161 @@ class AgentExecutor(
             lower.contains("play ")
     }
 
+    private suspend fun executeContinuousAlarms(specText: String, onLog: (String) -> Unit): ExecutionResult {
+        val lower = specText.lowercase()
+        val repeatDaily = lower.contains("every day") || lower.contains("everyday") ||
+            lower.contains("daily") || lower.contains("repeat")
+        val allDays = if (repeatDaily) {
+            arrayListOf(
+                Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY,
+                Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
+            )
+        } else null
+
+        val rangeMatch = Regex("""from\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+to\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
+            .find(lower)
+        val intervalMatch = Regex("""(?:interval\s+of\s+|every\s+)(\d+)\s*(?:min|mins|minute|minutes|m)\b""")
+            .find(lower)
+
+        if (rangeMatch == null) {
+            // Single alarm fallback (e.g., "set alarm at 7:30 am")
+            val single = Regex("""(\d{1,2})(?::(\d{2}))?\s*(am|pm)""").find(lower)
+                ?: return ExecutionResult(false, "Could not parse alarm time from: \"$specText\"")
+            val hour = toHour24(single.groupValues[1].toInt(), single.groupValues[3])
+            val minute = single.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+            val ok = withContext(Dispatchers.Main) {
+                appLauncher.setSingleAlarm(hour, minute, allDays, "Galaxy Alarm", skipUi = false)
+            }
+            val msg = if (ok) String.format(Locale.US, "Opened Clock to set alarm %02d:%02d%s", hour, minute, if (repeatDaily) " (daily)" else "")
+            else "Could not open Clock to set alarm"
+            onLog(msg)
+            return ExecutionResult(ok, msg)
+        }
+
+        val startH = toHour24(rangeMatch.groupValues[1].toInt(), rangeMatch.groupValues[3])
+        val startM = rangeMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+        val endH = toHour24(rangeMatch.groupValues[4].toInt(), rangeMatch.groupValues[6])
+        val endM = rangeMatch.groupValues[5].toIntOrNull()?.coerceIn(0, 59) ?: 0
+        val intervalMin = (intervalMatch?.groupValues?.get(1)?.toIntOrNull() ?: 5).coerceIn(1, 180)
+
+        val startTotal = startH * 60 + startM
+        var endTotal = endH * 60 + endM
+        if (endTotal < startTotal) endTotal += 24 * 60
+
+        val times = mutableListOf<Pair<Int, Int>>()
+        var cur = startTotal
+        while (cur <= endTotal && times.size < 120) {
+            val mod = cur % (24 * 60)
+            times.add((mod / 60) to (mod % 60))
+            cur += intervalMin
+        }
+        if (times.isEmpty()) return ExecutionResult(false, "No valid alarm times computed")
+
+        onLog("Setting ${times.size} continuous alarms (interval ${intervalMin}m${if (repeatDaily) ", daily" else ""}) via Clock...")
+        var created = 0
+        for ((idx, hm) in times.withIndex()) {
+            if (AgentStateBus.stopFlag.get()) {
+                val msg = "Stopped after setting $created/${times.size} alarms"
+                onLog(msg)
+                return ExecutionResult(created > 0, msg)
+            }
+            val (h, m) = hm
+            val label = String.format(Locale.US, "Galaxy %02d:%02d", h, m)
+            AgentStateBus.update(
+                status = OverlayStatus.RUNNING,
+                message = String.format(Locale.US, "Setting alarm %d/%d (%02d:%02d)...", idx + 1, times.size, h, m)
+            )
+            val ok = withContext(Dispatchers.Main) {
+                appLauncher.setSingleAlarm(h, m, allDays, label, skipUi = true)
+            }
+            if (ok) created++
+            delay(140L)
+        }
+        val first = times.first()
+        val last = times.last()
+        val summary = String.format(
+            Locale.US,
+            "Set %d/%d alarms from %02d:%02d to %02d:%02d every %dm%s",
+            created, times.size, first.first, first.second, last.first, last.second, intervalMin,
+            if (repeatDaily) " (daily)" else ""
+        )
+        onLog("Success: $summary")
+        withContext(Dispatchers.Main) { appLauncher.openClock() }
+        return ExecutionResult(created > 0, summary)
+    }
+
+    private fun toHour24(hour: Int, amPm: String): Int {
+        val h = hour.coerceIn(0, 23)
+        return when (amPm.lowercase()) {
+            "am" -> if (h == 12) 0 else h
+            "pm" -> if (h in 1..11) h + 12 else h
+            else -> h
+        }
+    }
+
+    private fun parseDirectTimerCommand(raw: String): AgentAction? {
+        val lower = raw.trim().trim('"', '\'', '.', '!', '?').lowercase()
+        if (!lower.contains("timer")) return null
+        val h = Regex("""(\d+)\s*(?:hour|hours|hr|hrs|h)\b""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val m = Regex("""(\d+)\s*[-\s]*(?:minute|minutes|min|mins|m)\b""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val s = Regex("""(\d+)\s*(?:second|seconds|sec|secs|s)\b""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val totalSeconds = h * 3600 + m * 60 + s
+        if (totalSeconds <= 0) return null
+        return AgentAction(action = "set_timer", target = "Galaxy Timer", durationMs = totalSeconds * 1000L)
+    }
+
+    private fun parseDirectContinuousAlarmsCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        if (!lower.contains("alarm")) return null
+        val looksContinuous = lower.contains("alarms") || lower.contains("continuous") ||
+            (lower.contains("from ") && lower.contains(" to "))
+        val looksSingle = Regex("""(?:set|add|create)\s+(?:an?\s+)?alarm\b.*\d{1,2}(?::\d{2})?\s*(?:am|pm)""").containsMatchIn(lower)
+        if (!looksContinuous && !looksSingle) return null
+        return AgentAction(action = "set_alarms", text = cleaned)
+    }
+
+    private fun parseDirectGameCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        if (lower.contains("movie") || lower.contains("music") || lower.contains("song")) return null
+        val isGameWord = lower.contains("offline games") || lower.contains("10000 offline") ||
+            lower.contains("10,000 offline") || lower.contains("watersort") ||
+            lower.contains("water sort") || lower.contains("subway surfers") ||
+            lower.contains("no wifi games")
+        if (!isGameWord) return null
+        if (lower.startsWith("play ") || lower.startsWith("start ") || lower.startsWith("launch ") || lower.startsWith("open ")) {
+            val target = cleaned.replace(Regex("""(?i)^(?:play|start|launch|open)\s+(?:the\s+)?(?:game\s+)?"""), "").trim()
+            return AgentAction(action = "play_game", target = target.ifBlank { "10,000 Offline Games" })
+        }
+        return null
+    }
+
+    private fun parseDirectFindAppCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        if (lower.contains("movie") || lower.contains("video") || lower.contains("song") ||
+            lower.contains("photo") || lower.contains("pdf") || lower.contains("youtube") ||
+            lower.contains("vidmate") || lower.contains("moviebox") || lower.contains("telegram") ||
+            lower.contains("alarm") || lower.contains("timer") || lower.contains(" and ")
+        ) return null
+        val m = Regex("""(?i)^(?:find|search\s+for|search\s+app|find\s+app|find\s+me|where\s+is)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
+            .matchEntire(cleaned) ?: return null
+        val query = m.groupValues[1].trim()
+        if (query.isEmpty()) return null
+        return AgentAction(action = "find_app", target = query)
+    }
+
     private fun parseDirectMusicCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
-        if (lower.contains("youtube") || lower.contains("vidmate") || lower.contains("spotify")) return null
+        if (lower.contains("youtube") || lower.contains("vidmate") || lower.contains("spotify") ||
+            lower.contains("game") || lower.contains("offline") || lower.contains("watersort") ||
+            lower.contains("water sort") || lower.contains("puzzle") || lower.contains("subway") ||
+            lower.contains("surfer") || lower.contains("farmer") || lower.contains("10000") ||
+            lower.contains("10,000") || lower.contains("movie") || lower.contains("timer") ||
+            lower.contains("alarm") || lower.contains("video")
+        ) return null
         return when {
             lower in listOf("play music", "start music", "resume music", "open music", "play my music", "play song", "play songs", "play") ->
                 AgentAction("play_music", target = "")
@@ -888,7 +1136,7 @@ class AgentExecutor(
                 AgentAction("play_music", target = cleaned.substring(11).trim())
             lower.startsWith("play song ") ->
                 AgentAction("play_music", target = cleaned.substring(10).trim())
-            lower.startsWith("play ") && (lower.contains("poweramp") || !lower.contains("video")) ->
+            lower.startsWith("play ") && lower.contains("poweramp") ->
                 AgentAction("play_music", target = cleaned.substring(5).trim())
             else -> null
         }
@@ -938,6 +1186,7 @@ class AgentExecutor(
     internal fun parseDirectSimpleCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
+        if (lower.contains("timer") || lower.contains("alarm")) return null
         return when {
             lower in listOf("lock", "lock screen", "lock phone", "lock device") ->
                 AgentAction("lock_screen")

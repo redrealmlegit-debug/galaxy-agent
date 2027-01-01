@@ -1,41 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 108 108">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#02040A"/>
-      <stop offset="52%" stop-color="#0A0F24"/>
-      <stop offset="100%" stop-color="#150A2B"/>
+      <stop offset="0%" stop-color="#070B1A"/>
+      <stop offset="48%" stop-color="#0E1638"/>
+      <stop offset="100%" stop-color="#1E0D3D"/>
     </linearGradient>
-    <radialGradient id="cyanGlow" cx="28" cy="28" r="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#00E5FF" stop-opacity="0"/>
+    <radialGradient id="cyanAura" cx="24" cy="22" r="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.40"/>
+      <stop offset="45%" stop-color="#00B8D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#00B8D4" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="violetGlow" cx="82" cy="82" r="42" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    <radialGradient id="violetAura" cx="84" cy="84" r="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED" stop-opacity="0.50"/>
+      <stop offset="50%" stop-color="#6D28D9" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#6D28D9" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="ring" x1="20" y1="64" x2="88" y2="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#00E5FF"/>
-      <stop offset="50%" stop-color="#64FFDA"/>
-      <stop offset="100%" stop-color="#8B5CF6"/>
+    <linearGradient id="arcGrad" x1="30" y1="32" x2="76" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00F0FF"/>
+      <stop offset="50%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#A855F7"/>
     </linearGradient>
-    <linearGradient id="star" x1="32" y1="32" x2="76" y2="76" gradientUnits="userSpaceOnUse">
+    <linearGradient id="sparkGrad" x1="62" y1="28" x2="80" y2="46" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#00E5FF"/>
-      <stop offset="100%" stop-color="#8B5CF6"/>
+      <stop offset="58%" stop-color="#67E8F9"/>
+      <stop offset="100%" stop-color="#34D399"/>
     </linearGradient>
     <clipPath id="squircle">
-      <rect x="0" y="0" width="108" height="108" rx="24" ry="24"/>
+      <rect x="0" y="0" width="108" height="108" rx="26" ry="26"/>
     </clipPath>
   </defs>
   <g clip-path="url(#squircle)">
     <rect x="0" y="0" width="108" height="108" fill="url(#bg)"/>
-    <circle cx="28" cy="28" r="36" fill="url(#cyanGlow)"/>
-    <circle cx="82" cy="82" r="42" fill="url(#violetGlow)"/>
-    <circle cx="54" cy="54" r="31" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.33" stroke-width="1.2"/>
-    <path d="M21,62 C25,44 79,30 87,46 C93,58 43,78 21,62 Z" fill="none" stroke="url(#ring)" stroke-width="3.2" stroke-linecap="round"/>
-    <path d="M54,30 C56,46 62,52 78,54 C62,56 56,62 54,78 C52,62 46,56 30,54 C46,52 52,46 54,30 Z" fill="url(#star)"/>
-    <circle cx="78" cy="36" r="3.6" fill="#64FFDA"/>
-    <circle cx="78" cy="36" r="1.6" fill="#FFFFFF"/>
-    <circle cx="54" cy="54" r="4.2" fill="#FFFFFF"/>
+    <rect x="0" y="0" width="108" height="108" fill="url(#cyanAura)"/>
+    <rect x="0" y="0" width="108" height="108" fill="url(#violetAura)"/>
+    <path d="M68.2,37.2 A21.5,21.5 0 1,0 74.8,56 L58.5,56" fill="none" stroke="url(#arcGrad)" stroke-width="8.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M64.0,34.8 A21.5,21.5 0 0,0 32.8,50.0" fill="none" stroke="#FFFFFF" stroke-opacity="0.67" stroke-width="1.9" stroke-linecap="round"/>
+    <path d="M71,27 C72.2,33.6 75.4,36.8 82,38 C75.4,39.2 72.2,42.4 71,49 C69.8,42.4 66.6,39.2 60,38 C66.6,36.8 69.8,33.6 71,27 Z" fill="url(#sparkGrad)"/>
+    <circle cx="52" cy="56" r="4.2" fill="#FFFFFF"/>
+    <circle cx="52" cy="56" r="1.9" fill="#00E5FF"/>
   </g>
 </svg>

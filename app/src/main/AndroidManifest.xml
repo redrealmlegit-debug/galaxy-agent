@@ -16,6 +16,7 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <uses-feature
         android:name="android.hardware.camera.flash"
@@ -36,19 +37,34 @@
             <action android:name="android.settings.TETHER_SETTINGS" />
         </intent>
         <intent>
-            <action android:name="android.search.action.GLOBAL_SEARCH" />
+            <action android:name="android.intent.action.SET_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
         </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <package android:name="com.samsung.android.app.galaxyfinder" />
         <package android:name="com.samsung.android.app.routines" />
+        <package android:name="com.sec.android.app.clockpackage" />
         <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.android.vending" />
         <package android:name="com.whatsapp" />
+        <package android:name="org.thunderdog.challegram" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.maxmpz.audioplayer" />
         <package android:name="com.nemo.vidmate" />
         <package android:name="com.kiloo.subwaysurf" />
+        <package android:name="com.JindoBlu.OfflineGames" />
+        <package android:name="com.community.oneroom" />
+        <package android:name="com.enjoy.moviebox" />
+        <package android:name="com.quint.turne" />
+        <package android:name="com.moviebox.moviehd" />
     </queries>
 
     <application

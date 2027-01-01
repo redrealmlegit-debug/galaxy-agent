@@ -93,12 +93,13 @@ class OverlayService : Service() {
             )
         }
 
-        fun startGameMode(context: Context, hint: String = "") {
+        fun startGameMode(context: Context, hint: String = "", strategyName: String? = null) {
             startServiceCompat(
                 context,
                 Intent(context, OverlayService::class.java).apply {
                     action = ACTION_START_GAME_MODE
                     putExtra("hint", hint)
+                    if (!strategyName.isNullOrBlank()) putExtra("strategy", strategyName)
                 }
             )
         }
@@ -262,7 +263,11 @@ class OverlayService : Service() {
             ACTION_START_GAME_MODE -> {
                 ensureOverlaysAttached()
                 val hint = intent.getStringExtra("hint").orEmpty()
-                val strategy = if (llmClient.getSavedGameUseAi()) GameModeStrategy.AI_VISION else GameModeStrategy.TURBO_REFLEX
+                val requestedStrategy = intent.getStringExtra("strategy")
+                val strategy = when {
+                    !requestedStrategy.isNullOrBlank() -> runCatching { GameModeStrategy.valueOf(requestedStrategy) }.getOrNull()
+                    else -> null
+                } ?: if (llmClient.getSavedGameUseAi()) GameModeStrategy.AI_VISION else GameModeStrategy.TURBO_REFLEX
                 gameModeJob?.cancel()
                 gameModeJob = serviceScope.launch {
                     gameController.runLoop(
