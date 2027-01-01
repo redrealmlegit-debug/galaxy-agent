@@ -32,7 +32,19 @@ class WakeWordManager(
 ) {
     companion object {
         private const val TAG = "GalaxyWakeWord"
+        const val PREF_SPEECH_LANG = "speech_lang"
+        const val PREF_USE_WISPR_FLOW = "use_wispr_flow"
+        const val WISPR_FLOW_PKG = "com.wispr.flowapp"
         private val WAKE_REGEX = Regex("""(?i)\b(?:hey|hi|ok|okay|yo|hello|a)\s+galax(?:y|ie|i)\b[,\s]*""")
+
+        fun isWisprFlowInstalled(context: Context): Boolean =
+            context.packageManager.getLaunchIntentForPackage(WISPR_FLOW_PKG) != null
+
+        fun launchWisprFlow(context: Context): Boolean {
+            val intent = context.packageManager.getLaunchIntentForPackage(WISPR_FLOW_PKG) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -160,10 +172,16 @@ class WakeWordManager(
                     setRecognitionListener(listener)
                 }
             }
+            val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            val lang = prefs.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN"
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                if (lang != "auto") {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+                }
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
             }

@@ -265,6 +265,22 @@ class MainActivity : ComponentActivity() {
         var widgetSubtitle by remember { mutableStateOf(initialWidget.subtitle) }
         var widgetTheme by remember { mutableStateOf(initialWidget.theme) }
         var widgetSlots by remember { mutableStateOf(initialWidget.selectedIds) }
+        var widgetCustomShortcuts by remember { mutableStateOf(initialWidget.customShortcuts) }
+        var widgetCustomAccent by remember { mutableStateOf(initialWidget.customAccentHex) }
+        var widgetCustomBgStart by remember { mutableStateOf(initialWidget.customBgStartHex) }
+        var widgetCustomBgEnd by remember { mutableStateOf(initialWidget.customBgEndHex) }
+        var widgetAiPrompt by remember { mutableStateOf("") }
+        var isDesigningWidget by remember { mutableStateOf(false) }
+
+        val memoryStore = remember { MemoryStore(context.applicationContext) }
+        var memories by remember { mutableStateOf(memoryStore.list()) }
+        var memoryDraft by remember { mutableStateOf("") }
+
+        var speechLang by remember {
+            mutableStateOf(prefs.getString(WakeWordManager.PREF_SPEECH_LANG, "en-IN") ?: "en-IN")
+        }
+        val wisprInstalled = remember(resumeTick) { WakeWordManager.isWisprFlowInstalled(context) }
+
         var liveIntervalSec by remember { mutableIntStateOf(llmClient.getSavedLiveIntervalSec()) }
         var liveAutoAct by remember { mutableStateOf(llmClient.getSavedLiveAutoAct()) }
         var liveGoal by remember { mutableStateOf(llmClient.getSavedLiveGoal()) }
@@ -388,6 +404,7 @@ class MainActivity : ComponentActivity() {
                 .putInt(LlmClient.PREF_LIVE_INTERVAL_SEC, liveIntervalSec)
                 .putBoolean(LlmClient.PREF_LIVE_AUTO_ACT, liveAutoAct)
                 .putString(LlmClient.PREF_LIVE_GOAL, liveGoal.trim())
+                .putString(WakeWordManager.PREF_SPEECH_LANG, speechLang)
                 .putBoolean(PREF_LIGHTWEIGHT_GLASS, lightweightGlass)
                 .apply()
             if (showFeedback) {
@@ -512,6 +529,21 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             if (autoUpdate) checkForUpdates(triggerAutoInstall = true)
+        }
+
+        LaunchedEffect(resumeTick, busState.isRunning) {
+            memories = memoryStore.list()
+            if (!busState.isRunning && busState.message.contains("widget", ignoreCase = true)) {
+                val latest = WidgetCatalog.load(context)
+                widgetTitle = latest.title
+                widgetSubtitle = latest.subtitle
+                widgetTheme = latest.theme
+                widgetSlots = latest.selectedIds
+                widgetCustomShortcuts = latest.customShortcuts
+                widgetCustomAccent = latest.customAccentHex
+                widgetCustomBgStart = latest.customBgStartHex
+                widgetCustomBgEnd = latest.customBgEndHex
+            }
         }
 
         LaunchedEffect(logs.size) {
@@ -673,7 +705,7 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 FrostedStatusChip(
-                                    label = if (accConnected) "Accessibility ON" else if (accEnabledInSettings) "Unbound" else "Accessibility OFF",
+                                    label = if (accConnected) "Accessibility ON" else if (accEnabledInSettings) "Toggle OFF/ON" else "Accessibility OFF",
                                     color = if (accConnected) FrostedTokens.GreenAccent else if (accEnabledInSettings) FrostedTokens.AmberAccent else FrostedTokens.RedAccent
                                 )
                                 FrostedStatusChip(if (overlayAllowed) "Overlay ON" else "Overlay OFF", if (overlayAllowed) FrostedTokens.CyanAccent else FrostedTokens.AmberAccent)
@@ -682,6 +714,27 @@ class MainActivity : ComponentActivity() {
                                     FrostedStatusChip("∞ Steps", FrostedTokens.MintAccent)
                                 }
                                 FrostedStatusChip("v${appUpdater.installedVersionName()}", FrostedTokens.MintAccent)
+                            }
+
+                            if (!accConnected && accEnabledInSettings) {
+                                Surface(
+                                    color = FrostedTokens.AmberAccent.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, FrostedTokens.AmberAccent.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                        }
+                                ) {
+                                    Text(
+                                        text = "Accessibility is enabled in Settings but disconnected. Tap here and turn Galaxy Agent OFF and back ON to reconnect.",
+                                        color = FrostedTokens.AmberAccent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                    )
+                                }
                             }
 
                             // Hero Command Runner
@@ -895,6 +948,18 @@ class MainActivity : ComponentActivity() {
                             FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FrostedPill("Draw Cat") { commandInput = "draw a cat"; executeCommand("draw a cat") }
+                                    FrostedPill("BDTS Maps") { commandInput = "show BDTS on the map"; executeCommand("show BDTS on the map") }
+                                    FrostedPill("Nashik→NDB") { commandInput = "nashik to ndb distance"; executeCommand("nashik to ndb distance") }
+                                    FrostedPill("Reminder") { commandInput = "set reminder buy milk" }
+                                    FrostedPill("Wispr Flow") {
+                                        if (!WakeWordManager.launchWisprFlow(context)) {
+                                            val r = appLauncher.openPlayStoreSearch("Wispr Flow")
+                                            appendLog(r.message)
+                                        } else {
+                                            appendLog("Opened Wispr Flow")
+                                        }
+                                    }
                                     FrostedPill("Stopwatch") { commandInput = "start a stopwatch"; executeCommand("start a stopwatch") }
                                     FrostedPill("Draw 400+200") { commandInput = "draw 400 + 200 on the screen"; executeCommand("draw 400 + 200 on the screen") }
                                     FrostedPill("Draw Star") { commandInput = "draw a star"; executeCommand("draw a star") }
@@ -972,17 +1037,96 @@ class MainActivity : ComponentActivity() {
                             }
                         } else if (tab == AppTab.WIDGETS) {
                             // ===== CUSTOM WIDGET DESIGNER SECTION =====
-                            val themeAccent = Color(widgetTheme.accentHex)
-                            val previewShortcuts = widgetSlots.mapNotNull { WidgetCatalog.byId(it) }.take(4)
+                            val currentWidgetConfig = CustomWidgetConfig(
+                                title = widgetTitle,
+                                subtitle = widgetSubtitle,
+                                theme = widgetTheme,
+                                selectedIds = widgetSlots,
+                                customShortcuts = widgetCustomShortcuts,
+                                customAccentHex = widgetCustomAccent,
+                                customBgStartHex = widgetCustomBgStart,
+                                customBgEndHex = widgetCustomBgEnd
+                            )
+                            val themeAccent = Color(currentWidgetConfig.effectiveAccent())
+                            val widgetBgStart = Color(currentWidgetConfig.effectiveBgStart())
+                            val widgetBgEnd = Color(currentWidgetConfig.effectiveBgEnd())
+                            val previewShortcuts = currentWidgetConfig.resolvedShortcuts()
 
-                            FrostedSurfaceCard(accentColor = themeAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                            // AI Widget Designer Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("Ask AI to Design Widget", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Describe any style, gradient, or Google/Samsung/Android apps — AI builds & applies it instantly.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                OutlinedTextField(
+                                    value = widgetAiPrompt,
+                                    onValueChange = { widgetAiPrompt = it },
+                                    label = { Text("Describe your widget") },
+                                    placeholder = { Text("e.g. neon purple study hub with Reminder, YouTube, Clock, Maps") },
+                                    maxLines = 3,
+                                    enabled = !isDesigningWidget,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                                    enabled = !isDesigningWidget && widgetAiPrompt.isNotBlank(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.VioletAccent, contentColor = Color.White),
+                                    onClick = {
+                                        val promptText = widgetAiPrompt.trim()
+                                        saveSettings(false)
+                                        isDesigningWidget = true
+                                        scope.launch {
+                                            try {
+                                                val res = llmClient.designWidget(promptText, llmMode)
+                                                if (!res.success) {
+                                                    val msg = res.error ?: "AI widget design failed"
+                                                    appendLog("Error: $msg")
+                                                    Toast.makeText(context, msg.take(80), Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    val parsed = WidgetCatalog.parseAiWidgetJson(res.content)
+                                                    if (parsed == null) {
+                                                        appendLog("Error: Could not parse AI widget JSON")
+                                                        Toast.makeText(context, "AI returned invalid widget spec", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        widgetTitle = parsed.title
+                                                        widgetSubtitle = parsed.subtitle
+                                                        widgetTheme = parsed.theme
+                                                        widgetSlots = parsed.selectedIds
+                                                        widgetCustomShortcuts = parsed.customShortcuts
+                                                        widgetCustomAccent = parsed.customAccentHex
+                                                        widgetCustomBgStart = parsed.customBgStartHex
+                                                        widgetCustomBgEnd = parsed.customBgEndHex
+                                                        WidgetCatalog.save(context, parsed)
+                                                        GalaxyWidgetProvider.updateAllWidgets(context)
+                                                        appendLog("Success: AI designed widget '${parsed.title}' (${parsed.resolvedShortcuts().size} apps)")
+                                                        Toast.makeText(context, "Widget '${parsed.title}' applied!", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            } finally {
+                                                isDesigningWidget = false
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    if (isDesigningWidget) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Designing...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    } else {
+                                        Text("Design with AI", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            FrostedSurfaceCard(accentColor = themeAccent, lightweight = lightweightGlass, revealIndex = 1) {
                                 Text("Live Widget Preview", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Integrated with Google Apps & Samsung Apps. Swipe or tap the bottom dock anytime.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
-                                Surface(
-                                    color = Color(0xEB070D19),
-                                    shape = RoundedCornerShape(24.dp),
+                                Text("Integrated with Google Apps & Samsung Apps. Finder uses com.samsung.android.app.galaxyfinder.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(Brush.linearGradient(listOf(widgetBgStart, widgetBgEnd)))
                                         .border(1.2.dp, themeAccent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1009,7 +1153,7 @@ class MainActivity : ComponentActivity() {
                                                     modifier = Modifier.weight(1f).border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(12.dp))
                                                 ) {
                                                     Text(
-                                                        s?.label ?: "—",
+                                                        s?.first ?: "—",
                                                         color = FrostedTokens.TextHigh,
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
@@ -1028,16 +1172,14 @@ class MainActivity : ComponentActivity() {
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black),
                                         onClick = {
-                                            val cfg = CustomWidgetConfig(widgetTitle, widgetSubtitle, widgetTheme, widgetSlots)
-                                            WidgetCatalog.save(context, cfg)
+                                            WidgetCatalog.save(context, currentWidgetConfig)
                                             GalaxyWidgetProvider.updateAllWidgets(context)
                                             Toast.makeText(context, "Widget style applied!", Toast.LENGTH_SHORT).show()
-                                            appendLog("Updated custom widget (${widgetTheme.displayName}, ${widgetSlots.size} shortcuts)")
+                                            appendLog("Updated custom widget (${widgetTheme.displayName}, ${previewShortcuts.size} shortcuts)")
                                         }
                                     ) { Text("Apply Style", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                                     FrostedButton("Pin Widget", Modifier.weight(1f)) {
-                                        val cfg = CustomWidgetConfig(widgetTitle, widgetSubtitle, widgetTheme, widgetSlots)
-                                        WidgetCatalog.save(context, cfg)
+                                        WidgetCatalog.save(context, currentWidgetConfig)
                                         GalaxyWidgetProvider.updateAllWidgets(context)
                                         val pinned = GalaxyWidgetProvider.pinToHomeScreen(context)
                                         Toast.makeText(
@@ -1049,7 +1191,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 1) {
+                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 2) {
                                 Text("Customize Design", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 OutlinedTextField(
                                     value = widgetTitle,
@@ -1073,8 +1215,13 @@ class MainActivity : ComponentActivity() {
                                     WidgetTheme.values().forEach { th ->
                                         val c = Color(th.accentHex)
                                         FilterChip(
-                                            selected = widgetTheme == th,
-                                            onClick = { widgetTheme = th },
+                                            selected = widgetTheme == th && widgetCustomAccent == null,
+                                            onClick = {
+                                                widgetTheme = th
+                                                widgetCustomAccent = null
+                                                widgetCustomBgStart = null
+                                                widgetCustomBgEnd = null
+                                            },
                                             label = { Text(th.displayName, fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = c.copy(alpha = 0.25f),
@@ -1086,16 +1233,25 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 2) {
-                                Text("App Shortcuts (${widgetSlots.size}/4 selected)", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                Text(
+                                    if (widgetCustomShortcuts.isNotEmpty()) "App Shortcuts (AI custom ${widgetCustomShortcuts.size}/4 — tap preset to override)"
+                                    else "App Shortcuts (${widgetSlots.size}/4 selected)",
+                                    color = FrostedTokens.TextHigh,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                                 WidgetAppGroup.values().forEach { group ->
                                     Text(group.label, color = FrostedTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         WidgetCatalog.ALL_SHORTCUTS.filter { it.group == group }.forEach { shortcut ->
-                                            val selected = widgetSlots.contains(shortcut.id)
+                                            val selected = widgetCustomShortcuts.isEmpty() && widgetSlots.contains(shortcut.id)
                                             FilterChip(
                                                 selected = selected,
                                                 onClick = {
+                                                    if (widgetCustomShortcuts.isNotEmpty()) {
+                                                        widgetCustomShortcuts = emptyList()
+                                                    }
                                                     widgetSlots = if (selected) {
                                                         widgetSlots.filterNot { it == shortcut.id }
                                                     } else if (widgetSlots.size < 4) {
@@ -1255,6 +1411,108 @@ class MainActivity : ComponentActivity() {
                                             label = { Text("${sec}s", fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f), selectedLabelColor = FrostedTokens.CyanAccent, labelColor = FrostedTokens.TextMuted)
                                         )
+                                    }
+                                }
+                            }
+
+                            // Voice, Hindi & Wispr Flow Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                Text("Voice, Hindi & Wispr Flow", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Choose voice recognition language (supports Hindi & Hinglish) or launch Wispr Flow dictation.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Speech Language:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
+                                    listOf("en-IN" to "English (IN)", "hi-IN" to "Hindi (हिन्दी)", "auto" to "Auto").forEach { (code, label) ->
+                                        FilterChip(
+                                            selected = speechLang == code,
+                                            onClick = {
+                                                speechLang = code
+                                                saveSettings(false)
+                                                appendLog("Speech language set to $label ($code)")
+                                            },
+                                            label = { Text(label, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = FrostedTokens.MintAccent.copy(alpha = 0.25f),
+                                                selectedLabelColor = FrostedTokens.MintAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FrostedButton(
+                                        if (wisprInstalled) "Open Wispr Flow (Installed)" else "Install Wispr Flow (Play Store)",
+                                        Modifier.weight(1f)
+                                    ) {
+                                        if (WakeWordManager.launchWisprFlow(context)) {
+                                            appendLog("Launched Wispr Flow (com.wispr.flowapp)")
+                                        } else {
+                                            val r = appLauncher.openPlayStoreSearch("Wispr Flow")
+                                            appendLog(r.message)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Memory Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Memory (${memories.size})", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    if (memories.isNotEmpty()) {
+                                        TextButton(onClick = {
+                                            memoryStore.clearAll()
+                                            memories = memoryStore.list()
+                                            appendLog("Cleared all saved memories")
+                                        }) { Text("Clear All", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+                                    }
+                                }
+                                Text("Facts & preferences injected into AI prompts. You can also say \"remember ...\" or \"forget ...\".", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = memoryDraft,
+                                        onValueChange = { memoryDraft = it },
+                                        label = { Text("Add a memory") },
+                                        placeholder = { Text("e.g. I live in Nashik, prefer Poweramp") },
+                                        singleLine = true,
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.VioletAccent, contentColor = Color.White),
+                                        onClick = {
+                                            val entry = memoryStore.add(memoryDraft)
+                                            if (entry != null) {
+                                                memories = memoryStore.list()
+                                                memoryDraft = ""
+                                                appendLog("Remembered: ${entry.text}")
+                                                Toast.makeText(context, "Saved to memory", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    ) { Text("Remember", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                                if (memories.isEmpty()) {
+                                    Text("No memories saved yet.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                } else {
+                                    memories.forEach { entry ->
+                                        Surface(
+                                            color = Color(0x33000000),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(entry.text, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                TextButton(onClick = {
+                                                    memoryStore.remove(entry.id)
+                                                    memories = memoryStore.list()
+                                                    appendLog("Deleted memory: ${entry.text}")
+                                                }) { Text("Del", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+                                            }
+                                        }
                                     }
                                 }
                             }

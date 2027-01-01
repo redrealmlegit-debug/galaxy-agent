@@ -80,6 +80,11 @@ class AppLauncher(private val context: Context) {
             "routines" to "com.samsung.android.app.routines",
             "modes and routines" to "com.samsung.android.app.routines",
             "bixby routines" to "com.samsung.android.app.routines",
+            "reminder" to "com.samsung.android.app.reminder",
+            "samsung reminder" to "com.samsung.android.app.reminder",
+            "reminders" to "com.samsung.android.app.reminder",
+            "wispr" to "com.wispr.flowapp",
+            "wispr flow" to "com.wispr.flowapp",
             "subway surfers" to "com.kiloo.subwaysurf",
             "offline games" to "com.JindoBlu.OfflineGames",
             "10000 offline games" to "com.JindoBlu.OfflineGames",
@@ -438,6 +443,110 @@ class AppLauncher(private val context: Context) {
             AppLaunchResult(true, "Opened Play Store web search for '$query'")
         } catch (e: Exception) {
             AppLaunchResult(false, "Could not open Play Store for '$query': ${e.message}")
+        }
+    }
+
+    /** Expands common Indian station codes & short forms for Maps / Q&A (e.g. BDTS -> Bandra Terminus). */
+    fun expandLocationSlang(raw: String): String {
+        val expansions = mapOf(
+            "bdts" to "Bandra Terminus",
+            "ndb" to "Nandurbar",
+            "nk" to "Nashik",
+            "nsk" to "Nashik",
+            "csmt" to "Chhatrapati Shivaji Maharaj Terminus",
+            "cst" to "CSMT Mumbai",
+            "ltt" to "Lokmanya Tilak Terminus",
+            "bct" to "Mumbai Central",
+            "mmct" to "Mumbai Central",
+            "pnq" to "Pune",
+            "pune" to "Pune",
+            "del" to "New Delhi",
+            "ndls" to "New Delhi Railway Station",
+            "blr" to "Bengaluru",
+            "hyd" to "Hyderabad",
+            "adi" to "Ahmedabad",
+            "ngp" to "Nagpur",
+            "st" to "Surat",
+            "brc" to "Vadodara",
+            "bsl" to "Bhusaval",
+            "jlg" to "Jalgaon",
+            "bom" to "Mumbai"
+        )
+        return raw.trim()
+            .split(Regex("""\s+"""))
+            .joinToString(" ") { token ->
+                val clean = token.trim(',', '.', '!', '?').lowercase()
+                expansions[clean] ?: token
+            }
+    }
+
+    /** Opens Google Maps directly for a place/station query (expands BDTS/NDB etc., never searches Finder). */
+    fun openMapsSearch(rawQuery: String): AppLaunchResult {
+        val expanded = expandLocationSlang(rawQuery)
+        val encoded = Uri.encode(expanded)
+        val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+            `package` = "com.google.android.apps.maps"
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(geoIntent)
+            Log.i(TAG, "Opened Google Maps for '$expanded'")
+            return AppLaunchResult(true, "Showing \"$expanded\" in Google Maps", "com.google.android.apps.maps")
+        } catch (_: Exception) {
+        }
+        val genericGeo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(genericGeo)
+            AppLaunchResult(true, "Showing \"$expanded\" in Maps")
+        } catch (e: Exception) {
+            AppLaunchResult(false, "Could not open Maps for '$expanded': ${e.message}")
+        }
+    }
+
+    /** Opens Google search (used ONLY as a fallback after AI API answers fail/unavailable). */
+    fun openGoogleSearch(rawQuery: String): AppLaunchResult {
+        val encoded = Uri.encode(expandLocationSlang(rawQuery))
+        val url = "https://www.google.com/search?q=$encoded"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            AppLaunchResult(true, "Opened Google search for \"$rawQuery\"")
+        } catch (e: Exception) {
+            AppLaunchResult(false, "Could not open Google search: ${e.message}")
+        }
+    }
+
+    /** Opens Samsung Reminder, taps the bottom bar/add area to focus, types reminder details, and taps Save/Add. */
+    suspend fun openSamsungReminder(details: String): AppLaunchResult {
+        val clean = details.trim()
+        val opened = tryLaunchPackage("com.samsung.android.app.reminder", "Samsung Reminder")
+        if (!opened.success) return opened
+        if (clean.isEmpty()) return opened
+        val svc = AgentAccessibilityService.instance
+            ?: return AppLaunchResult(true, "Opened Samsung Reminder (turn Accessibility OFF/ON to auto-fill)")
+        SystemClock.sleep(1000)
+        // Step 1: Click the bottom search / add bar first before filling details.
+        val focused = svc.findAndTapAny(listOf("Add reminder", "New reminder", "Create", "Write a reminder", "Add", "Search"), skipEditable = false)
+        if (!focused) {
+            val dm = svc.resources.displayMetrics
+            svc.tapAt(dm.widthPixels * 0.5f, dm.heightPixels * 0.89f)
+        }
+        SystemClock.sleep(500)
+        // Step 2: Now fill reminder details into the focused input field.
+        val typed = svc.focusAndSetText(clean, targetQuery = null, submit = false)
+        if (!typed) {
+            return AppLaunchResult(false, "Opened Samsung Reminder, but could not fill \"$clean\"")
+        }
+        SystemClock.sleep(350)
+        val saved = svc.findAndTapAny(listOf("Save", "Add", "Done"), skipEditable = true)
+        return if (saved) {
+            AppLaunchResult(true, "Added reminder \"$clean\" in Samsung Reminder", opened.packageName)
+        } else {
+            AppLaunchResult(true, "Filled reminder \"$clean\" in Samsung Reminder (tap Save)", opened.packageName)
         }
     }
 

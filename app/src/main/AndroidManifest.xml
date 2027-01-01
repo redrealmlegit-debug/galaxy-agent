@@ -51,6 +51,8 @@
         </intent>
         <package android:name="com.samsung.android.app.galaxyfinder" />
         <package android:name="com.samsung.android.app.routines" />
+        <package android:name="com.samsung.android.app.reminder" />
+        <package android:name="com.wispr.flowapp" />
         <package android:name="com.sec.android.app.clockpackage" />
         <package android:name="com.sec.android.gallery3d" />
         <package android:name="com.sec.android.app.myfiles" />

@@ -22,6 +22,7 @@ data class AgentAction(
     val state: String = "",
     val text: String = "",
     val submit: Boolean = false,
+    val count: Int = 1,
     val x: Float = 0f,
     val y: Float = 0f,
     val x2: Float = 0f,
@@ -143,6 +144,66 @@ class AgentExecutor(
         AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
 
         try {
+            val directMemory = parseDirectMemoryCommand(command)
+            if (directMemory != null) {
+                onLog("Direct memory: ${directMemory.action}")
+                return executeAction(directMemory, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directWidget = parseDirectWidgetCommand(command)
+            if (directWidget != null) {
+                onLog("Direct AI Widget Designer: \"${directWidget.text}\"")
+                return executeAction(directWidget, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directMaps = parseDirectMapsCommand(command)
+            if (directMaps != null) {
+                onLog("Direct Google Maps: \"${directMaps.target}\"")
+                return executeAction(directMaps, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directReminder = parseDirectReminderCommand(command)
+            if (directReminder != null) {
+                onLog("Direct Samsung Reminder: \"${directReminder.text}\"")
+                return executeAction(directReminder, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directQa = parseDirectQuickQuestionCommand(command)
+            if (directQa != null) {
+                onLog("Direct Quick Answer (AI first, Google fallback): \"${directQa.text}\"")
+                return executeAction(directQa, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.WARNING,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
             val directStopwatch = parseDirectStopwatchCommand(command)
             if (directStopwatch != null) {
                 onLog("Direct Clock stopwatch (state=${directStopwatch.state})")
@@ -550,8 +611,88 @@ class AgentExecutor(
         return when (kind) {
             "open_app", "launch_app", "open" -> {
                 val res = withContext(Dispatchers.Main) { appLauncher.openApp(action.target) }
+                if (res.success) {
+                    onLog("Success: ${res.message}")
+                    ExecutionResult(true, res.message, res.packageName ?: "")
+                } else {
+                    onLog("Not matched directly (${res.message}); trying Samsung Finder -> Play Store...")
+                    val findRes = withContext(Dispatchers.IO) { appLauncher.findApp(action.target) }
+                    onLog(if (findRes.success) "Success: ${findRes.message}" else "Error: ${findRes.message}")
+                    ExecutionResult(findRes.success, findRes.message, findRes.packageName ?: "", usedFallback = true)
+                }
+            }
+            "open_maps", "maps" -> {
+                val query = action.target.ifBlank { action.text }
+                val res = withContext(Dispatchers.Main) { appLauncher.openMapsSearch(query) }
                 onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
                 ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "open_reminder", "set_reminder", "reminder" -> {
+                val details = action.text.ifBlank { action.target }
+                val res = withContext(Dispatchers.IO) { appLauncher.openSamsungReminder(details) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "remember", "save_memory" -> {
+                val fact = action.text.ifBlank { action.target }.trim()
+                val entry = MemoryStore(context).add(fact)
+                val msg = if (entry != null) "Remembered: \"${entry.text}\"" else "Nothing to remember"
+                onLog(msg)
+                ExecutionResult(entry != null, msg)
+            }
+            "forget", "delete_memory" -> {
+                val q = action.target.ifBlank { action.text }.trim()
+                val removed = MemoryStore(context).removeMatching(q)
+                val msg = if (removed > 0) "Forgot $removed memory item(s) matching \"$q\"" else "No memory matched \"$q\""
+                onLog(msg)
+                ExecutionResult(removed > 0, msg)
+            }
+            "create_widget", "design_widget" -> {
+                val prompt = action.text.ifBlank { action.target }.ifBlank { "Dark cyan hub with Photos, Gallery, Clock, YouTube Morphe" }
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "AI designing widget...")
+                val res = llmClient.designWidget(prompt)
+                if (!res.success) {
+                    val msg = "Widget AI error: ${res.error ?: "Configure an AI API key in Settings"}"
+                    onLog("Error: $msg")
+                    ExecutionResult(false, msg)
+                } else {
+                    val cfg = WidgetCatalog.parseAiWidgetJson(res.content)
+                    if (cfg == null) {
+                        val msg = "Could not parse AI widget design"
+                        onLog("Error: $msg")
+                        ExecutionResult(false, msg)
+                    } else {
+                        WidgetCatalog.save(context, cfg)
+                        GalaxyWidgetProvider.updateAllWidgets(context)
+                        val pinned = withContext(Dispatchers.Main) { GalaxyWidgetProvider.pinToHomeScreen(context) }
+                        val msg = "Created widget \"${cfg.title}\"${if (pinned) " — confirm pin on Home!" else " (saved in Widgets tab)"}"
+                        onLog("Success: $msg")
+                        ExecutionResult(true, msg)
+                    }
+                }
+            }
+            "ask_qa", "quick_answer" -> {
+                val q = action.text.ifBlank { action.target }
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Asking AI: $q...")
+                val res = llmClient.answerQuickQuestion(q)
+                if (res.success && res.content.isNotBlank()) {
+                    val ans = res.content.trim()
+                    ensureOverlayForDrawing()
+                    AgentStateBus.setAnnotations(
+                        listOf(ScreenAnnotation(AnnotationKind.TEXT, 500f, 420f, label = ans.take(64), colorHex = android.graphics.Color.parseColor("#64FFDA"), normalized = true))
+                    )
+                    onLog("Success: $ans")
+                    ExecutionResult(true, ans)
+                } else {
+                    onLog("AI answer unavailable (${res.error}); opening Google search fallback...")
+                    val g = withContext(Dispatchers.Main) { appLauncher.openGoogleSearch(q) }
+                    ensureOverlayForDrawing()
+                    // Highlight the top Google answer card with a fast animated box.
+                    AgentStateBus.setAnnotations(
+                        listOf(ScreenAnnotation(AnnotationKind.BOX, 50f, 190f, 950f, 410f, "Answer here", android.graphics.Color.parseColor("#00E5FF"), normalized = true))
+                    )
+                    ExecutionResult(g.success, g.message, usedFallback = true)
+                }
             }
             "open_finder", "samsung_finder" -> {
                 val res = withContext(Dispatchers.IO) { appLauncher.openFinderOnly() }
@@ -631,13 +772,30 @@ class AgentExecutor(
             "tap", "click" -> {
                 val svc = requireService() ?: return missingServiceResult("tap")
                 val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
-                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Tapping $label...")
-                val ok = if (action.target.isNotBlank()) {
-                    withContext(Dispatchers.IO) { svc.findAndClickNode(action.target) }
+                val taps = action.count.coerceIn(1, 20)
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = if (taps > 1) "Tapping $label x$taps..." else "Tapping $label...")
+                val ok = if (taps > 1) {
+                    if (action.target.isNotBlank()) svc.multiTapNode(action.target, taps) else svc.multiTapAt(action.x, action.y, taps)
+                } else if (action.target.isNotBlank()) {
+                    svc.findAndTapAny(listOf(action.target))
                 } else {
                     svc.tapAt(action.x, action.y)
                 }
-                val msg = if (ok) "Tapped $label" else "Failed to tap $label"
+                val msg = if (ok) "Tapped $label${if (taps > 1) " x$taps" else ""}" else "Failed to tap $label"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "multi_tap", "multitap", "rapid_tap" -> {
+                val svc = requireService() ?: return missingServiceResult("multi_tap")
+                val taps = (if (action.count > 1) action.count else 7).coerceIn(2, 20)
+                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Multi-tapping $label x$taps...")
+                val ok = if (action.target.isNotBlank()) {
+                    svc.multiTapNode(action.target, taps)
+                } else {
+                    svc.multiTapAt(action.x, action.y, taps)
+                }
+                val msg = if (ok) "Multi-tapped $label x$taps" else "Failed to multi-tap $label"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
@@ -692,9 +850,7 @@ class AgentExecutor(
             "type", "input", "set_text" -> {
                 val svc = requireService() ?: return missingServiceResult("type")
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Fill: \"${action.text.take(40)}\"")
-                val ok = withContext(Dispatchers.IO) {
-                    svc.setText(action.text, targetQuery = action.target.ifBlank { null }, submit = action.submit)
-                }
+                val ok = svc.focusAndSetText(action.text, targetQuery = action.target.ifBlank { null }, submit = action.submit)
                 val msg = if (ok) "Filled \"${action.text}\"" else "Failed to fill: no editable field found"
                 onLog(msg)
                 ExecutionResult(ok, msg)
@@ -770,7 +926,27 @@ class AgentExecutor(
                 onLog(msg)
                 ExecutionResult(true, msg)
             }
-            "draw_arrow", "arrow", "point" -> {
+            "point" -> {
+                ensureOverlayForDrawing()
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                val cx = if (action.x2 > 0f) action.x2 else if (action.x > 0f) action.x else 500f
+                val cy = if (action.y2 > 0f) action.y2 else if (action.y > 0f) action.y else 460f
+                val ann = ScreenAnnotation(
+                    kind = AnnotationKind.BOX,
+                    x1 = (cx - 120f).coerceAtLeast(20f),
+                    y1 = (cy - 65f).coerceAtLeast(40f),
+                    x2 = (cx + 120f).coerceAtMost(980f),
+                    y2 = (cy + 65f).coerceAtMost(960f),
+                    label = label,
+                    colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                    normalized = true
+                )
+                AgentStateBus.setAnnotations(listOf(ann))
+                val msg = "Highlighted box on screen${if (label.isNotBlank()) ": $label" else ""}"
+                onLog(msg)
+                ExecutionResult(true, msg)
+            }
+            "draw_arrow", "arrow" -> {
                 ensureOverlayForDrawing()
                 val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
                 val ann = ScreenAnnotation(
@@ -896,6 +1072,55 @@ class AgentExecutor(
                 onLog(msg)
                 ExecutionResult(true, msg)
             }
+            "draw_sketch", "sketch" -> {
+                ensureOverlayForDrawing()
+                val subject = action.text.ifBlank { action.target.ifBlank { action.reason } }.trim()
+                val preset = SketchPresets.byName(subject)
+                if (preset != null) {
+                    AgentStateBus.setAnnotations(
+                        listOf(
+                            ScreenAnnotation(
+                                kind = AnnotationKind.SKETCH,
+                                x1 = 0f,
+                                y1 = 0f,
+                                label = subject.replaceFirstChar { it.uppercase() },
+                                colorHex = android.graphics.Color.parseColor("#64FFDA"),
+                                normalized = true,
+                                paths = preset
+                            )
+                        )
+                    )
+                    val msg = "Drew $subject on screen!"
+                    onLog("Success: $msg")
+                    ExecutionResult(true, msg)
+                } else {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Drawing $subject...")
+                    val aiRes = llmClient.generateDrawingSketch(subject)
+                    val parsedPaths = if (aiRes.success) parseSketchPaths(aiRes.content) else null
+                    if (parsedPaths != null && parsedPaths.first.isNotEmpty()) {
+                        AgentStateBus.setAnnotations(
+                            listOf(
+                                ScreenAnnotation(
+                                    kind = AnnotationKind.SKETCH,
+                                    x1 = 0f,
+                                    y1 = 0f,
+                                    label = subject.replaceFirstChar { it.uppercase() },
+                                    colorHex = parsedPaths.second,
+                                    normalized = true,
+                                    paths = parsedPaths.first
+                                )
+                            )
+                        )
+                        val msg = "Drew $subject on screen!"
+                        onLog("Success: $msg")
+                        ExecutionResult(true, msg)
+                    } else {
+                        val err = "Could not sketch \"$subject\": ${aiRes.error ?: "check AI API key in Settings"}"
+                        onLog("Error: $err")
+                        ExecutionResult(false, err)
+                    }
+                }
+            }
             "ask_user", "ask" -> {
                 val question = action.text.ifBlank { action.reason.ifBlank { "Need your confirmation on screen" } }
                 if (action.x > 0f || action.y > 0f) {
@@ -990,19 +1215,55 @@ class AgentExecutor(
             )
         }
 
-        // First try toggling directly on Quick Settings for speed if it's already pulled down or hotspot/wifi/bt.
+        // For Mobile Data on Samsung One UI, Quick Settings tile is far more reliable than Data Roaming/Connections screens.
+        if (target.contains("data") || target.contains("mobile_data")) {
+            onLog("Opening Quick Settings to flip Mobile Data tile...")
+            svc.performQuickSettings()
+            delay(750L)
+            var qsRes = withContext(Dispatchers.IO) { svc.toggleQuickSettingsTile(labels, desiredOn) }
+            if (qsRes.status == SwitchStatus.NOT_FOUND) {
+                // Swipe down once more to expand the full Quick Settings grid.
+                val dm = svc.resources.displayMetrics
+                svc.swipe(dm.widthPixels * 0.5f, dm.heightPixels * 0.25f, dm.widthPixels * 0.5f, dm.heightPixels * 0.72f, 260L)
+                delay(650L)
+                qsRes = withContext(Dispatchers.IO) { svc.toggleQuickSettingsTile(labels, desiredOn) }
+            }
+            when (qsRes.status) {
+                SwitchStatus.ALREADY_SET -> {
+                    val stateTxt = if (qsRes.isOnAfter == true) "ON" else "OFF"
+                    svc.performBack()
+                    val msg = "$displayName is already $stateTxt"
+                    onLog("Success: $msg")
+                    return ExecutionResult(true, msg)
+                }
+                SwitchStatus.TOGGLED -> {
+                    val stateTxt = qsRes.isOnAfter?.let { if (it) " ON" else " OFF" } ?: ""
+                    delay(350L)
+                    svc.performBack()
+                    val msg = "Turned $displayName$stateTxt"
+                    onLog("Success: $msg")
+                    return ExecutionResult(true, msg)
+                }
+                else -> {
+                    svc.performBack()
+                    delay(350L)
+                }
+            }
+        }
+
         val openRes = withContext(Dispatchers.Main) { openAction() }
         if (!openRes.success) {
             return ExecutionResult(false, openRes.message)
         }
         onLog("Opened $displayName screen; locating switch...")
 
-        // Poll up to 4 seconds for the Settings switch bar / toggle to appear, then flip it!
+        // Poll up to 4 seconds for the exact labeled switch on the Settings screen.
+        val allowBlind = target.contains("wifi") || target.contains("wi-fi") || target.contains("bluetooth") || target.contains("hotspot")
         val attempts = 8
         for (attempt in 1..attempts) {
             if (AgentStateBus.stopFlag.get()) return ExecutionResult(false, "Stopped by user")
             delay(500)
-            val toggleRes = withContext(Dispatchers.IO) { svc.toggleLabeledSwitch(labels, desiredOn) }
+            val toggleRes = withContext(Dispatchers.IO) { svc.toggleLabeledSwitch(labels, desiredOn, allowBlindSwitchFallback = allowBlind) }
             when (toggleRes.status) {
                 SwitchStatus.ALREADY_SET -> {
                     val stateTxt = if (toggleRes.isOnAfter == true) "ON" else "OFF"
@@ -1059,10 +1320,42 @@ class AgentExecutor(
     private fun requireService(): AgentAccessibilityService? = AgentAccessibilityService.instance
 
     private fun missingServiceResult(action: String): ExecutionResult {
-        return ExecutionResult(
-            false,
-            "Cannot run '$action': Accessibility Service is not connected. Enable GalaxyAgent in Accessibility Settings."
-        )
+        val enabledInSettings = AgentAccessibilityService.isEnabledInSettings(context)
+        val msg = if (enabledInSettings) {
+            "Cannot run '$action': Accessibility is ON in Settings but stuck/unbound. Turn Galaxy Agent Accessibility OFF and back ON in Settings to reconnect."
+        } else {
+            "Cannot run '$action': Accessibility Service is not enabled. Enable Galaxy Agent in Accessibility Settings."
+        }
+        return ExecutionResult(false, msg)
+    }
+
+    private fun parseSketchPaths(raw: String): Pair<List<List<Pair<Float, Float>>>, Int>? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return try {
+            val obj = JSONObject(raw.substring(start, end + 1))
+            val colorStr = obj.optString("color", "#64FFDA").trim()
+            val color = runCatching { android.graphics.Color.parseColor(colorStr) }.getOrDefault(android.graphics.Color.parseColor("#64FFDA"))
+            val arr = obj.optJSONArray("paths") ?: return null
+            val strokes = mutableListOf<List<Pair<Float, Float>>>()
+            for (i in 0 until arr.length()) {
+                val polyArr = arr.optJSONArray(i) ?: continue
+                val pts = mutableListOf<Pair<Float, Float>>()
+                for (j in 0 until polyArr.length()) {
+                    val p = polyArr.optJSONArray(j) ?: continue
+                    if (p.length() >= 2) {
+                        val px = p.optDouble(0, Double.NaN)
+                        val py = p.optDouble(1, Double.NaN)
+                        if (px.isFinite() && py.isFinite()) pts.add(px.toFloat().coerceIn(0f, 1000f) to py.toFloat().coerceIn(0f, 1000f))
+                    }
+                }
+                if (pts.size >= 2) strokes.add(pts)
+            }
+            if (strokes.isEmpty()) null else strokes to color
+        } catch (_: Exception) {
+            null
+        }
     }
 
     internal fun parseActionsBatch(raw: String): List<AgentAction> {
@@ -1112,6 +1405,7 @@ class AgentExecutor(
             state = obj.optString("state", "").trim(),
             text = obj.optString("text", ""),
             submit = obj.optBoolean("submit", false),
+            count = obj.optInt("count", 1).coerceIn(1, 20),
             x = obj.optDouble("x", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
             y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
             x2 = obj.optDouble("x2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
@@ -1248,10 +1542,89 @@ class AgentExecutor(
         return AgentAction(action = "set_alarms", text = cleaned)
     }
 
+    private fun parseDirectMemoryCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        val rememberMatch = Regex("""(?i)^remember\s+(?:that\s+)?(.+)$""").matchEntire(cleaned)
+        if (rememberMatch != null) {
+            return AgentAction(action = "remember", text = rememberMatch.groupValues[1].trim())
+        }
+        val forgetMatch = Regex("""(?i)^forget\s+(?:about\s+)?(.+)$""").matchEntire(cleaned)
+        if (forgetMatch != null && !lower.contains("password")) {
+            return AgentAction(action = "forget", target = forgetMatch.groupValues[1].trim())
+        }
+        return null
+    }
+
+    private fun parseDirectWidgetCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val m = Regex("""(?i)^(?:create|make|design|build)\s+(?:a\s+|an\s+|me\s+a\s+)?(?:custom\s+)?widget\b(?:\s+(.+))?$""").matchEntire(cleaned)
+            ?: return null
+        val prompt = m.groupValues[1].trim().ifBlank { cleaned }
+        return AgentAction(action = "create_widget", text = prompt)
+    }
+
+    private fun parseDirectMapsCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val patterns = listOf(
+            Regex("""(?i)^(?:show|find|open|search|locate)\s+(.+?)\s+(?:in|on)\s+(?:google\s+)?maps?$"""),
+            Regex("""(?i)^maps?\s+(?:search\s+)?(.+)$"""),
+            Regex("""(?i)^directions?\s+to\s+(.+)$"""),
+            Regex("""(?i)^navigate\s+to\s+(.+)$""")
+        )
+        for (p in patterns) {
+            p.matchEntire(cleaned)?.let { m ->
+                val place = m.groupValues[1].trim()
+                if (place.isNotEmpty()) return AgentAction(action = "open_maps", target = place)
+            }
+        }
+        return null
+    }
+
+    private fun parseDirectReminderCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val patterns = listOf(
+            Regex("""(?i)^(?:set|add|create)\s+(?:a\s+)?reminder\s+(?:to|for|about|:)?\s*(.+)$"""),
+            Regex("""(?i)^remind\s+me\s+(?:to|about)?\s*(.+)$""")
+        )
+        for (p in patterns) {
+            p.matchEntire(cleaned)?.let { m ->
+                val details = m.groupValues[1].trim()
+                if (details.isNotEmpty()) return AgentAction(action = "open_reminder", text = details)
+            }
+        }
+        return null
+    }
+
+    private fun parseDirectQuickQuestionCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        val isAction = lower.startsWith("open ") || lower.startsWith("launch ") || lower.startsWith("play ") ||
+            lower.startsWith("draw ") || lower.startsWith("turn ") || lower.startsWith("set ") ||
+            lower.startsWith("find ") || lower.startsWith("send ") || lower.startsWith("remember ") ||
+            lower.startsWith("forget ") || lower.contains("maps") || lower.contains("whatsapp") ||
+            lower.contains("gallery") || lower.contains("moviebox") || lower.contains("alarm") ||
+            lower.contains("timer") || lower.contains("stopwatch") || lower.contains("reminder") ||
+            lower.contains("widget") || lower.contains("offline games")
+        if (isAction) return null
+        val looksLikeQuestion = lower.contains("distance") || lower.contains("how far") ||
+            lower.contains("weather") || lower.contains("temperature") || lower.contains("who is") ||
+            lower.contains("what is") || lower.contains("when is") || lower.contains("where is") ||
+            lower.contains("how many") || lower.contains("how much") || lower.contains("capital of") ||
+            lower.contains("meaning of") || lower.contains(" to ") && lower.contains("km") ||
+            raw.trim().endsWith("?")
+        return if (looksLikeQuestion) AgentAction(action = "ask_qa", text = cleaned) else null
+    }
+
     private fun parseDirectGameCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
         if (lower.contains("movie") || lower.contains("music") || lower.contains("song")) return null
+        // Multi-step instructions ("play the first game in easy mode and win") should use Vision AI!
+        if (lower.contains(" and ") || lower.contains("easy") || lower.contains("hard") ||
+            lower.contains("first") || lower.contains("win") || lower.contains("match") ||
+            lower.contains("level") || lower.contains("mode")
+        ) return null
         val isGameWord = lower.contains("offline games") || lower.contains("10000 offline") ||
             lower.contains("10,000 offline") || lower.contains("watersort") ||
             lower.contains("water sort") || lower.contains("subway surfers") ||
@@ -1314,10 +1687,15 @@ class AgentExecutor(
             lower == "triangle" -> AgentAction(action = "draw_triangle", x = 500f, y = 470f, x2 = 220f)
             lower == "star" -> AgentAction(action = "draw_star", x = 500f, y = 470f, x2 = 220f)
             lower == "heart" -> AgentAction(action = "draw_heart", x = 500f, y = 470f, x2 = 210f)
+            lower.startsWith("text ") -> AgentAction(action = "draw_text", text = content.substring(5).trim(), x = 500f, y = 440f)
             else -> {
                 val evaluated = evaluateMathExpression(content)
-                val label = if (evaluated != null) "$content = $evaluated" else content
-                AgentAction(action = "draw_text", text = label, x = 500f, y = 440f)
+                if (evaluated != null) {
+                    AgentAction(action = "draw_text", text = "$content = $evaluated", x = 500f, y = 440f)
+                } else {
+                    // Draw actual vector sketch (built-in cat/house/smiley/sun/fish/flower or AI sketch), never just the word!
+                    AgentAction(action = "draw_sketch", text = content)
+                }
             }
         }
     }

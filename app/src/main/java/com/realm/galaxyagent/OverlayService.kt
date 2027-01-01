@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
@@ -125,7 +126,7 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayRoot: LinearLayout? = null
     private var annotationView: ScreenAnnotationView? = null
-    private var orbView: TextView? = null
+    private var orbView: ImageView? = null
     private var statusView: TextView? = null
     private var liveButton: TextView? = null
     private var wakeButton: TextView? = null
@@ -435,15 +436,9 @@ class OverlayService : Service() {
                     topColor = Color.parseColor("#D60F1728"),
                     bottomColor = Color.parseColor("#CC05080F"),
                     strokeColor = accent,
-                    strokeDp = 1.5f,
+                    strokeDp = 1.8f,
                     radiusPx = dp(22).toFloat()
                 )
-                orbView?.text = when {
-                    st.isLiveActive -> "LIVE"
-                    st.isRunning -> "•••"
-                    st.isWakeActive -> "HEY"
-                    else -> "GA"
-                }
                 statusView?.text = st.message.take(105)
                 statusView?.setTextColor(accent)
                 if (llmClient.getSavedShowActionPill() && (st.isRunning || st.message.startsWith("Fill:") || st.status == OverlayStatus.WARNING)) {
@@ -714,19 +709,19 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val orb = TextView(this).apply {
-            text = "GA"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            gravity = Gravity.CENTER
+        val orb = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher_round)
+            scaleType = ImageView.ScaleType.CENTER_CROP
             background = frostedDrawable(
                 topColor = Color.parseColor("#D60F1728"),
                 bottomColor = Color.parseColor("#CC05080F"),
                 strokeColor = Color.parseColor("#00E5FF"),
-                strokeDp = 1.5f,
+                strokeDp = 1.8f,
                 radiusPx = dp(22).toFloat()
             )
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
         }
         orbView = orb
 

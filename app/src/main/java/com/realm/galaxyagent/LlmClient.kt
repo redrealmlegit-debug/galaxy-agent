@@ -85,37 +85,33 @@ class LlmClient(
             You are Galaxy Agent, an autonomous Samsung Galaxy Android UI automation agent.
             You operate step-by-step using BOTH pixel coordinates from Center=(x,y) in screen nodes and attached screenshots.
             Return ONLY ONE compact JSON object per step (no markdown, no explanation):
-            {"action":"open_app|open_finder|find_app|open_settings|toggle_setting|play_music|play_game|set_timer|open_stopwatch|set_alarm|set_alarms|tap|long_press|drag|type|press_enter|open_more_menu|share|swipe|scroll_down|scroll_up|back|home|recents|notifications|quick_settings|power_dialog|lock_screen|screenshot|split_screen|draw_box|draw_arrow|circle|draw_line|draw_triangle|draw_star|draw_heart|draw_text|ask_user|clear_marks|wait|done|fail","target":"","state":"on|off|toggle","text":"","submit":false,"x":0,"y":0,"x2":0,"y2":0,"hold_ms":550,"duration_ms":650,"points":[],"reason":""}
+            {"action":"open_app|open_finder|find_app|open_maps|open_reminder|open_settings|toggle_setting|play_music|play_game|set_timer|open_stopwatch|set_alarm|set_alarms|create_widget|remember|forget|tap|multi_tap|long_press|drag|type|press_enter|open_more_menu|share|swipe|scroll_down|scroll_up|back|home|recents|notifications|quick_settings|power_dialog|lock_screen|screenshot|split_screen|draw_box|draw_arrow|circle|draw_line|draw_triangle|draw_star|draw_heart|draw_text|draw_sketch|ask_user|clear_marks|wait|done|fail","target":"","state":"on|off|toggle","text":"","submit":false,"count":1,"x":0,"y":0,"x2":0,"y2":0,"hold_ms":550,"duration_ms":650,"points":[],"reason":""}
 
             BATCH SUPPORT: Return multiple rapid sequential actions in one step when safe:
             {"actions":[{"action":"long_press","x":900,"y":480},{"action":"tap","x":630,"y":480}],"reason":"select photos"}
 
             Rules:
-            - Coordinates for tap, long_press, drag, and swipe MUST be REAL PIXEL coordinates matching Center=(x,y) or Bounds=[l,t,r,b] (or matching screenshot position).
-            - Coordinates for draw_box, draw_arrow, circle, draw_line, draw_triangle, draw_star, draw_heart, draw_text, ask_user use normalized 0-1000 coordinates.
-            - OPENING APPS: NEVER tap a home-screen widget or Gemini/search widget icon to open an app! ALWAYS use {"action":"open_app","target":"Gallery"} (or exact app name like "Google Photos" vs "Samsung Gallery" or "YouTube Morphe").
-            - FINDING APPS / SAMSUNG FINDER: To open Samsung Finder directly, use {"action":"open_finder"}. To search for an app, use {"action":"find_app","target":"AppName"} (NEVER search Google or open Play Store unless the user asks for Play Store!).
-            - DRAWING SHAPES / TEXT / MATH ON SCREEN: When asked to draw a shape, equation, or text (e.g. "draw 400 + 200 on the screen"), use draw_text / draw_circle / draw_box / draw_triangle / draw_star / draw_heart / draw_line / draw_arrow with the answer/text in "text" — NEVER press Home!
+            - Understand English, Hindi, Hinglish, slangs, and Indian railway/place short forms (e.g. "BDTS" = Bandra Terminus, "NDB" = Nandurbar, "NK"/"NSK" = Nashik, "CSMT" = Chhatrapati Shivaji Maharaj Terminus, "LTT" = Lokmanya Tilak Terminus, "SMTH" = something, "yt" = YouTube, "wa" = WhatsApp).
+            - Coordinates for tap, multi_tap, long_press, drag, and swipe MUST be REAL PIXEL coordinates matching Center=(x,y) or Bounds=[l,t,r,b] (or matching screenshot position).
+            - Coordinates for draw_box, draw_arrow, circle, draw_sketch, ask_user use normalized 0-1000 coordinates.
+            - MULTI-TAP: To open the Android Easter Egg (Android 14/15/16/17), navigate to Settings -> About phone -> Software information, then use {"action":"multi_tap","target":"Android version","count":7} (never tap only once per step!).
+            - OPENING APPS: NEVER tap a home-screen widget or Gemini/search widget icon to open an app! ALWAYS use {"action":"open_app","target":"Gallery"} (or exact app name like "Google Photos" vs "Samsung Gallery" or "YouTube Morphe"). If an app is not installed, use {"action":"find_app","target":"<name>"} (tries Samsung Finder first, then Play Store only after all tests fail).
+            - MAPS & LOCATIONS: When asked to show a place/station on Maps (like "show BDTS on the map" or "show nashik in maps"), ALWAYS use {"action":"open_maps","target":"<expanded place name>"} — NEVER search Samsung Finder for a place! If typing manually inside Maps, ALWAYS tap the search bar first to focus it before calling "type".
+            - SAMSUNG REMINDER: When asked to set a reminder, ALWAYS use {"action":"open_reminder","text":"<reminder details>"} (or open Samsung Reminder, tap the bottom search/add bar first, THEN fill the details, THEN tap Save/Add).
+            - MEMORY: If user says "remember ...", use {"action":"remember","text":"<fact>"}. If user says "forget ...", use {"action":"forget","target":"<keyword>"}.
+            - POINTING & DRAWING: When pointing at something on screen, ALWAYS prefer a glowing "draw_box" rather than a line/arrow! When asked to draw an object (e.g. "draw a cat"), use "draw_sketch" (never just write the word!).
             - CLOCK, STOPWATCH, TIMERS & ALARMS:
-              * To start/open a stopwatch, ALWAYS use {"action":"open_stopwatch","state":"start"} (NEVER search Google!).
-              * To start a timer (e.g., 10-minute timer), ALWAYS use {"action":"set_timer","duration_ms":600000,"target":"Timer"} (NEVER search Google!).
-              * To set one alarm, use {"action":"set_alarm","x":hour24,"y":minute,"target":"label"}.
-              * To set continuous/repeating alarms (e.g. "from 4 am to 10 am interval 5 min every day"), use {"action":"set_alarms","text":"<exact user request>"}.
-              * If editing an alarm inside the Clock app UI directly, TAP directly on the hour or minute NUMBER to open keyboard entry instead of scrolling the wheel!
-            - GAMES (10,000 Offline Games / Water Sort Puzzle / Subway Surfers): To launch & play a game continuously, use {"action":"play_game","target":"<game name>"}.
-            - BULK DRAG SELECT: To select multiple consecutive photos/items in bulk, use {"action":"drag","x":startX,"y":startY,"x2":endX,"y2":endY,"hold_ms":550,"duration_ms":650} or supply multiple waypoints in "points":[[x1,y1],[x2,y2],[x3,y3]].
-            - MUSIC: ONLY use {"action":"play_music","target":"song/artist"} when the user explicitly asks to play music/songs or mentions Poweramp. NEVER use Poweramp for games, easter eggs, or generic "play" requests!
+              * Stopwatch -> {"action":"open_stopwatch","state":"start"}. Timer -> {"action":"set_timer","duration_ms":600000,"target":"Timer"}.
+              * Single alarm -> {"action":"set_alarm","x":hour24,"y":minute,"target":"label"}. Continuous alarms -> {"action":"set_alarms","text":"<exact request>"}.
+              * If editing an alarm inside Clock UI, TAP directly on the hour/minute NUMBER to type it instead of scrolling!
+            - OFFLINE GAMES (com.JindoBlu.OfflineGames) & GAMES: If asked to play a specific mode/match (e.g., "open offline games and play the first game in easy mode and win"), navigate step-by-step using the screenshot to pick the first game tile, select Easy mode, press Play, and keep making winning moves!
+            - MUSIC: ONLY use {"action":"play_music","target":"song/artist"} when explicitly asked for music/songs or Poweramp.
             - TOGGLES: To turn on/off Mobile Hotspot, Mobile Data, Wi-Fi, Bluetooth, Flashlight, Airplane mode, or DND, ALWAYS use "toggle_setting".
-            - MOVIEBOX -> TELEGRAM X (iPopcorn bot) MOVIE DOWNLOAD:
-              1) Open MovieBox with {"action":"open_app","target":"MovieBox"}.
-              2) Search the movie name, tap the movie result, and tap the Download icon.
-              3) Choose 1080p or lower quality (prefer 1080p, else 720p/480p/lower).
-              4) Tap "View Download" and inspect the screenshot carefully to check if the download FAILED / errored / could not start.
-              5) If the MovieBox download FAILS (or movie is unavailable in MovieBox), switch to Telegram X with {"action":"open_app","target":"Telegram X"}, open or search the "iPopcorn" bot chat, send the movie name, wait for the file results, and tap a file that is 1080p or lower quality AND around 2 GB or smaller (<= ~2.2 GB).
-            - VIDMATE / VIDEO DOWNLOADERS: Use the screenshot carefully when accessibility nodes are sparse. Locate the video thumbnail/title, tap to open it, scroll slightly if the Download button is hidden, tap Download, choose the best quality, and confirm.
-            - GOOGLE PHOTOS & SAMSUNG GALLERY: Both Google Photos (com.google.android.apps.photos) and Samsung Gallery (com.sec.android.gallery3d) may be on the home screen; open whichever the user asks for. For Samsung Gallery PDF -> WhatsApp: long_press first photo (or drag), verify Selected=true, Create -> PDF -> share (auto-opens three-dot More menu if hidden) -> WhatsApp -> contact -> Send.
-            - When the user's goal is completely achieved, return {"action":"done","text":"short confirmation"}.
-            - If you need confirmation/input, return "ask_user" with box/arrow coordinates pointing at the element.
+            - VIDMATE EXACT DOWNLOAD ICON: Right below the video thumbnail on the RIGHT side, just left of the vertical three-dots (⋮), there is a white downward-arrow-into-a-rounded-tray Download icon (↓ over [_]). Tap THAT exact Download icon directly under the video! Ignore Sponsored ads below, ignore the top-right badge icon, and ignore the bottom "MY FILES" tab unless checking finished downloads.
+            - MOVIEBOX -> TELEGRAM X (iPopcorn bot): Open MovieBox -> search movie -> tap Download -> choose 1080p or lower -> tap "View Download" to check failure -> if failed/missing, open Telegram X -> "iPopcorn" bot -> send movie name -> download 1080p or lower AND near 2 GB or smaller (<= ~2.2 GB).
+            - GOOGLE PHOTOS & SAMSUNG GALLERY: Both Google Photos and Samsung Gallery are distinct apps. For Samsung Gallery PDF -> WhatsApp: long_press first photo (or drag), verify Selected=true, Create -> PDF -> share (auto-opens three-dot More menu) -> WhatsApp -> contact -> Send.
+            - When the goal is completely achieved, return {"action":"done","text":"short confirmation"}.
+            - If you need confirmation/input, return "ask_user" with a glowing "draw_box" pointing at the element.
             - If impossible, return {"action":"fail","text":"clear reason"}.
         """.trimIndent()
 
@@ -223,6 +219,77 @@ class LlmClient(
         )
     }
 
+    suspend fun designWidget(
+        userPrompt: String,
+        modeOverride: LlmMode? = null
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = modeOverride ?: getSavedMode()
+        val sys = """
+            You are Galaxy Agent Widget Designer. Design a sleek AMOLED frosted Android home-screen widget matching the user's description.
+            Return ONLY ONE compact JSON object (no markdown, no explanation):
+            {"title":"Short Title","subtitle":"Short Subtitle","theme":"CYAN|VIOLET|MINT|AMBER|ROSE|OBSIDIAN","accent_hex":"#00E5FF","bg_start":"#081426","bg_end":"#040812","shortcuts":[{"label":"Photos","query":"Google Photos"},{"label":"Gallery","query":"Samsung Gallery"},{"label":"Clock","query":"Clock"},{"label":"Finder","query":"com.samsung.android.app.galaxyfinder"}]}
+            Include up to 4 useful shortcuts (any Google, Samsung, or Android app). Pick harmonious dark gradient hex colors for bg_start/bg_end and a crisp bright accent_hex.
+        """.trimIndent()
+        request(
+            mode = mode,
+            apiKey = getApiKey(mode),
+            model = getModel(mode),
+            endpoint = getEndpoint(mode),
+            systemPrompt = sys,
+            userMessage = userPrompt.trim(),
+            screenshotBase64 = null,
+            expectJson = true,
+            timeoutMs = 15000
+        )
+    }
+
+    suspend fun generateDrawingSketch(
+        subject: String,
+        modeOverride: LlmMode? = null
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = modeOverride ?: getSavedMode()
+        val sys = """
+            You draw recognizable simple line-art vector sketches on a 0..1000 canvas (centered around 500,480).
+            Return ONLY ONE compact JSON object:
+            {"label":"subject","color":"#00E5FF","paths":[[[x1,y1],[x2,y2],[x3,y3]],[[x4,y4],[x5,y5]]]}
+            Use 6 to 16 clean polyline strokes with integer coordinates 120..880 so it clearly looks like the requested object (never write text letters!).
+        """.trimIndent()
+        request(
+            mode = mode,
+            apiKey = getApiKey(mode),
+            model = getModel(mode),
+            endpoint = getEndpoint(mode),
+            systemPrompt = sys,
+            userMessage = "Draw a clear recognizable sketch of: ${subject.trim()}",
+            screenshotBase64 = null,
+            expectJson = true,
+            timeoutMs = 15000
+        )
+    }
+
+    suspend fun answerQuickQuestion(
+        question: String,
+        modeOverride: LlmMode? = null
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = modeOverride ?: getSavedMode()
+        val memory = MemoryStore(context).asPromptBlock()
+        val sys = """
+            You are Galaxy Agent Quick Answer. Understand English, Hindi, Hinglish, slangs, and Indian station/city codes (e.g. BDTS = Bandra Terminus, NDB = Nandurbar, NK/NSK = Nashik, CSMT = Mumbai CSMT, LTT = Lokmanya Tilak Terminus).
+            Answer concisely in 1-2 short sentences with direct numbers/facts (no markdown, no filler).
+        """.trimIndent() + if (memory.isNotBlank()) "\n$memory" else ""
+        request(
+            mode = mode,
+            apiKey = getApiKey(mode),
+            model = getModel(mode),
+            endpoint = getEndpoint(mode),
+            systemPrompt = sys,
+            userMessage = question.trim(),
+            screenshotBase64 = null,
+            expectJson = false,
+            timeoutMs = 12000
+        )
+    }
+
     fun cleanApiKey(raw: String): String = raw.filterNot { it.isWhitespace() }
 
     suspend fun askNextStep(
@@ -242,8 +309,10 @@ class LlmClient(
         val apiKey = cleanApiKey(apiKeyOverride ?: getApiKey(mode))
         val model = (modelOverride ?: getModel(mode)).trim()
         val endpoint = (endpointOverride ?: getEndpoint(mode)).trim()
+        val memoryBlock = MemoryStore(context).asPromptBlock()
 
         val userMessage = buildString {
+            if (memoryBlock.isNotBlank()) append(memoryBlock).append('\n')
             append("Goal: ").append(goal.trim()).append('\n')
             append("Step: ").append(stepNumber).append(" of ").append(maxSteps).append('\n')
             if (history.isNotEmpty()) {

@@ -6,13 +6,20 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.util.Log
 import android.widget.RemoteViews
 
 /**
  * Custom home-screen widget integrating Galaxy Agent voice/Live actions
- * with user-selected Google Apps and Samsung Apps shortcuts.
+ * with AI-designed gradients and ANY Google/Samsung app shortcuts.
  */
 class GalaxyWidgetProvider : AppWidgetProvider() {
 
@@ -42,13 +49,51 @@ class GalaxyWidgetProvider : AppWidgetProvider() {
             return mgr.requestPinAppWidget(ComponentName(context, GalaxyWidgetProvider::class.java), null, null)
         }
 
+        private fun renderCustomBackground(startHex: Int, endHex: Int, accentHex: Int): Bitmap {
+            val w = 720
+            val h = 280
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val rect = RectF(2f, 2f, w - 2f, h - 2f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, w.toFloat(), h.toFloat(),
+                    Color.argb(236, Color.red(startHex), Color.green(startHex), Color.blue(startHex)),
+                    Color.argb(240, Color.red(endHex), Color.green(endHex), Color.blue(endHex)),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rect, 56f, 56f, paint)
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3.5f
+                shader = LinearGradient(
+                    0f, 0f, 0f, h.toFloat(),
+                    Color.argb(175, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
+                    Color.argb(65, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex)),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rect, 56f, 56f, strokePaint)
+            return bmp
+        }
+
         private fun updateWidget(context: Context, mgr: AppWidgetManager, widgetId: Int) {
             val cfg = WidgetCatalog.load(context)
+            val accent = cfg.effectiveAccent()
             val views = RemoteViews(context.packageName, R.layout.galaxy_custom_widget)
-            views.setInt(R.id.widget_root, "setBackgroundResource", cfg.theme.bgResId)
+            if (cfg.customBgStartHex != null || cfg.customBgEndHex != null || cfg.customAccentHex != null) {
+                views.setImageViewBitmap(
+                    R.id.widget_bg_image,
+                    renderCustomBackground(cfg.effectiveBgStart(), cfg.effectiveBgEnd(), accent)
+                )
+                views.setInt(R.id.widget_root, "setBackgroundResource", 0)
+            } else {
+                views.setInt(R.id.widget_root, "setBackgroundResource", cfg.theme.bgResId)
+            }
             views.setTextViewText(R.id.widget_title, cfg.title)
             views.setTextViewText(R.id.widget_subtitle, cfg.subtitle.ifBlank { "Google & Samsung Quick Hub" })
-            views.setTextColor(R.id.widget_title, cfg.theme.accentHex)
+            views.setTextColor(R.id.widget_title, accent)
 
             val openAppPi = PendingIntent.getActivity(
                 context,
@@ -74,15 +119,15 @@ class GalaxyWidgetProvider : AppWidgetProvider() {
             }
             views.setOnClickPendingIntent(R.id.widget_btn_live, livePi)
 
-            val slots = cfg.selectedIds.mapNotNull { WidgetCatalog.byId(it) }.take(4)
+            val slots = cfg.resolvedShortcuts()
             for (i in SLOT_IDS.indices) {
                 val viewId = SLOT_IDS[i]
                 val shortcut = slots.getOrNull(i)
                 if (shortcut != null) {
-                    views.setTextViewText(viewId, shortcut.label)
+                    views.setTextViewText(viewId, shortcut.first)
                     val appIntent = Intent(context, GalaxyWidgetProvider::class.java).apply {
                         action = ACTION_WIDGET_OPEN_APP
-                        putExtra("app_query", shortcut.queryOrPackage)
+                        putExtra("app_query", shortcut.second)
                     }
                     val pi = PendingIntent.getBroadcast(
                         context,
@@ -112,9 +157,17 @@ class GalaxyWidgetProvider : AppWidgetProvider() {
             val query = intent.getStringExtra("app_query")?.trim().orEmpty()
             if (query.isNotEmpty()) {
                 Log.i(TAG, "Widget shortcut tapped: $query")
-                val res = AppLauncher(context.applicationContext).openApp(query)
-                if (!res.success && query.contains("Finder", ignoreCase = true)) {
-                    OverlayService.runTaskFromExternal(context, "open Samsung Finder", false)
+                val launcher = AppLauncher(context.applicationContext)
+                if (query.contains("galaxyfinder", true) || query.contains("finder", true)) {
+                    val direct = launcher.openApp("com.samsung.android.app.galaxyfinder")
+                    if (!direct.success) {
+                        OverlayService.runTaskFromExternal(context, "open Finder", false)
+                    }
+                } else {
+                    val res = launcher.openApp(query)
+                    if (!res.success) {
+                        OverlayService.runTaskFromExternal(context, "find $query", false)
+                    }
                 }
             }
         }

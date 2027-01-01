@@ -290,6 +290,45 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "tap($x,$y)")
     }
 
+    /** Rapidly dispatches [count] taps at (x, y) inside one step (e.g. Android version Easter Egg). */
+    suspend fun multiTapAt(x: Float, y: Float, count: Int, intervalMs: Long = 95L): Boolean {
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) return false
+        val taps = count.coerceIn(2, 20)
+        val gap = intervalMs.coerceIn(45L, 400L)
+        var succeeded = 0
+        for (i in 0 until taps) {
+            if (AgentStateBus.stopFlag.get()) break
+            if (tapAt(x, y)) succeeded++
+            if (i < taps - 1) kotlinx.coroutines.delay(gap)
+        }
+        Log.i(TAG, "multiTapAt($x,$y): $succeeded/$taps succeeded")
+        return succeeded > 0
+    }
+
+    /** Finds a matching node by text/desc/id and rapidly taps its center [count] times. */
+    suspend fun multiTapNode(query: String, count: Int, intervalMs: Long = 95L): Boolean {
+        val needle = query.trim()
+        if (needle.isEmpty()) return false
+        val root = getActiveRoot() ?: return false
+        var cx = -1f
+        var cy = -1f
+        var match: AccessibilityNodeInfo? = null
+        try {
+            match = findMatchingNode(root, needle, exact = true, skipEditable = false)
+                ?: findMatchingNode(root, needle, exact = false, skipEditable = false)
+            if (match == null) return false
+            val bounds = Rect()
+            match.getBoundsInScreen(bounds)
+            if (bounds.width() <= 0 || bounds.height() <= 0) return false
+            cx = (bounds.left + bounds.right) * 0.5f
+            cy = (bounds.top + bounds.bottom) * 0.5f
+        } finally {
+            if (match != null && match !== root) safeRecycle(match)
+            safeRecycle(root)
+        }
+        return if (cx >= 0f && cy >= 0f) multiTapAt(cx, cy, count, intervalMs) else false
+    }
+
     /** Dispatches a long-press gesture (default 700ms) for multi-select, context menus, and drag handles. */
     suspend fun longPressAt(x: Float, y: Float, durationMs: Long = 700L): Boolean {
         if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) {
@@ -553,10 +592,49 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     /** Finds a labeled switch/toggle (e.g. Mobile Hotspot, Wi-Fi, Bluetooth) and sets it to [desiredOn]. */
-    fun toggleLabeledSwitch(labels: List<String>, desiredOn: Boolean?): SwitchToggleResult {
+    /** Toggles a Quick Settings tile directly by label (ideal for Samsung One UI Mobile Data). */
+    fun toggleQuickSettingsTile(labels: List<String>, desiredOn: Boolean?): SwitchToggleResult {
         val root = getActiveRoot() ?: return SwitchToggleResult(SwitchStatus.NOT_FOUND, "No active window")
         try {
-            // Strategy 1: Samsung / Android Settings main switch bar (e.g. switch_bar / sesl_switchbar_container).
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectNodes(root, allNodes, maxNodes = 260)
+            val tile = allNodes.firstOrNull { node ->
+                val t = node.text?.toString()?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.trim() ?: ""
+                val cls = node.className?.toString()?.lowercase() ?: ""
+                val labelHit = labels.any { l -> t.contains(l, true) || d.contains(l, true) }
+                labelHit && (node.isClickable || cls.contains("switch") || cls.contains("button"))
+            } ?: allNodes.firstOrNull { node ->
+                val t = node.text?.toString()?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.trim() ?: ""
+                labels.any { l -> t.equals(l, true) || d.startsWith(l, true) }
+            } ?: return SwitchToggleResult(SwitchStatus.NOT_FOUND, "Tile not found in Quick Settings")
+
+            val currentState = readTileOrSwitchState(tile)
+            if (desiredOn != null && currentState != null && currentState == desiredOn) {
+                return SwitchToggleResult(SwitchStatus.ALREADY_SET, "Already ${if (desiredOn) "ON" else "OFF"}", currentState)
+            }
+            val clicked = clickNodeOrParent(tile)
+            return if (clicked) {
+                val targetState = desiredOn ?: currentState?.not()
+                SwitchToggleResult(SwitchStatus.TOGGLED, "Toggled Quick Settings tile", targetState)
+            } else {
+                SwitchToggleResult(SwitchStatus.FAILED, "Tile click rejected")
+            }
+        } catch (e: Exception) {
+            return SwitchToggleResult(SwitchStatus.FAILED, "Tile error: ${e.message}")
+        } finally {
+            safeRecycle(root)
+        }
+    }
+
+    fun toggleLabeledSwitch(
+        labels: List<String>,
+        desiredOn: Boolean?,
+        allowBlindSwitchFallback: Boolean = false
+    ): SwitchToggleResult {
+        val root = getActiveRoot() ?: return SwitchToggleResult(SwitchStatus.NOT_FOUND, "No active window")
+        try {
             val allNodes = mutableListOf<AccessibilityNodeInfo>()
             collectNodes(root, allNodes, maxNodes = 260)
 
@@ -574,13 +652,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Look for a checkable/switch node directly near the label, or a top switch bar on the target Settings screen.
+            // Never blindly pick an unrelated switch (e.g. Data roaming / Airplane mode) unless explicitly allowed.
             val switchNode = if (labelMatch != null) {
                 findSwitchNearNode(labelMatch)
-                    ?: allNodes.firstOrNull { it.isCheckable && isSwitchClass(it) }
+                    ?: (if (allowBlindSwitchFallback) allNodes.firstOrNull { it.isCheckable && isSwitchClass(it) } else null)
                     ?: labelMatch
-            } else {
+            } else if (allowBlindSwitchFallback) {
                 allNodes.firstOrNull { it.isCheckable && isSwitchClass(it) }
+            } else {
+                null
             }
 
             if (switchNode == null) {
@@ -617,6 +697,22 @@ class AgentAccessibilityService : AccessibilityService() {
         return cls.contains("switch") || cls.contains("toggle") || cls.contains("checkbox") || cls.contains("compoundbutton")
     }
 
+    private fun readTileOrSwitchState(node: AccessibilityNodeInfo): Boolean? {
+        val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.toString()?.trim()?.lowercase() ?: ""
+        } else ""
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+        val combined = "$stateDesc $desc $text"
+        return when {
+            Regex("\\bon\\b").containsMatchIn(stateDesc) || combined.contains("enabled") || combined.contains("turned on") || combined.contains(", on") -> true
+            Regex("\\boff\\b").containsMatchIn(stateDesc) || combined.contains("disabled") || combined.contains("turned off") || combined.contains(", off") -> false
+            node.isCheckable -> node.isChecked
+            node.isSelected -> true
+            else -> null
+        }
+    }
+
     private fun readToggleState(node: AccessibilityNodeInfo): Boolean? {
         if (node.isCheckable) return node.isChecked
         val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -633,11 +729,15 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun findSwitchNearNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isCheckable) return node
+        if (node.isCheckable && isSwitchClass(node)) return node
+        val targetBounds = Rect()
+        node.getBoundsInScreen(targetBounds)
+        val targetMidY = (targetBounds.top + targetBounds.bottom) * 0.5f
+
         var parent: AccessibilityNodeInfo? = node.parent
         var depth = 0
-        while (parent != null && depth < 3) {
-            val found = findFirstCheckable(parent)
+        while (parent != null && depth < 2) {
+            val found = findFirstCheckableOnSameRow(parent, targetMidY)
             if (found != null) return found
             parent = parent.parent
             depth++
@@ -645,12 +745,17 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findFirstCheckable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+    private fun findFirstCheckableOnSameRow(node: AccessibilityNodeInfo, targetMidY: Float, depth: Int = 0): AccessibilityNodeInfo? {
         if (depth > 4) return null
-        if (node.isCheckable) return node
+        if (node.isCheckable && isSwitchClass(node)) {
+            val b = Rect()
+            node.getBoundsInScreen(b)
+            val midY = (b.top + b.bottom) * 0.5f
+            if (kotlin.math.abs(midY - targetMidY) <= 130f) return node
+        }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findFirstCheckable(child, depth + 1)
+            val found = findFirstCheckableOnSameRow(child, targetMidY, depth + 1)
             if (found != null) return found
         }
         return null
@@ -688,6 +793,79 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         if (current != null && current !== node) safeRecycle(current)
         return false
+    }
+
+    /** Returns the screen center of the first node matching [query], or null if not found. */
+    fun findNodeCenter(query: String, skipEditable: Boolean = false): Pair<Float, Float>? {
+        val needle = query.trim()
+        if (needle.isEmpty()) return null
+        val root = getActiveRoot() ?: return null
+        var match: AccessibilityNodeInfo? = null
+        return try {
+            match = findMatchingNode(root, needle, exact = true, skipEditable = skipEditable)
+                ?: findMatchingNode(root, needle, exact = false, skipEditable = skipEditable)
+            if (match == null) return null
+            val b = Rect()
+            match.getBoundsInScreen(b)
+            if (b.width() <= 0 || b.height() <= 0) return null
+            ((b.left + b.right) * 0.5f) to ((b.top + b.bottom) * 0.5f)
+        } finally {
+            if (match != null && match !== root) safeRecycle(match)
+            safeRecycle(root)
+        }
+    }
+
+    /** Clicks matching node via ACTION_CLICK, and falls back to a real gesture tap at its center (fixes WhatsApp/Compose rows). */
+    suspend fun findAndTapAny(labels: List<String>, skipEditable: Boolean = false): Boolean {
+        if (findAndClickAny(labels, skipEditable = skipEditable)) return true
+        for (label in labels) {
+            val center = findNodeCenter(label, skipEditable = skipEditable) ?: continue
+            if (tapAt(center.first, center.second)) return true
+        }
+        return false
+    }
+
+    /**
+     * Taps a search bar / editable field via real gesture to give it focus first,
+     * waits for the active EditText / keyboard to settle, then sets text and optionally submits.
+     */
+    suspend fun focusAndSetText(text: String, targetQuery: String? = null, submit: Boolean = false): Boolean {
+        val query = targetQuery?.trim().orEmpty()
+        // Step 1: If a specific field/hint is given, tap it first via real gesture so Maps/Reminder open their real EditText.
+        val focusHint = query.ifBlank { null }
+        if (focusHint != null) {
+            findNodeCenter(focusHint, skipEditable = false)?.let { (cx, cy) ->
+                tapAt(cx, cy)
+                kotlinx.coroutines.delay(380L)
+            }
+        } else {
+            val root = getActiveRoot()
+            var targetCenter: Pair<Float, Float>? = null
+            if (root != null) {
+                try {
+                    val editable = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                        ?: findFirstEditable(root)
+                    if (editable != null) {
+                        val b = Rect()
+                        editable.getBoundsInScreen(b)
+                        if (b.width() > 0 && b.height() > 0) {
+                            targetCenter = ((b.left + b.right) * 0.5f) to ((b.top + b.bottom) * 0.5f)
+                        }
+                        if (editable !== root) safeRecycle(editable)
+                    }
+                } finally {
+                    safeRecycle(root)
+                }
+            }
+            if (targetCenter != null) {
+                tapAt(targetCenter.first, targetCenter.second)
+                kotlinx.coroutines.delay(300L)
+            }
+        }
+        // Step 2: Try ACTION_SET_TEXT on the newly focused input (re-querying active window!).
+        if (setText(text, targetQuery = focusHint, submit = submit)) return true
+        kotlinx.coroutines.delay(250L)
+        return setText(text, targetQuery = null, submit = submit)
     }
 
     /** Injects text into a target editable field (optional hint/label match), focused field, or first editable node. */

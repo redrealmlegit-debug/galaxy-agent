@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.View
 import kotlin.math.atan2
@@ -13,7 +15,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class AnnotationKind { BOX, ARROW, CIRCLE, LINE, TRIANGLE, STAR, HEART, TEXT }
+enum class AnnotationKind { BOX, ARROW, CIRCLE, LINE, TRIANGLE, STAR, HEART, TEXT, SKETCH }
 
 data class ScreenAnnotation(
     val kind: AnnotationKind,
@@ -23,17 +25,19 @@ data class ScreenAnnotation(
     val y2: Float = 0f,
     val label: String = "",
     val colorHex: Int = Color.parseColor("#00E5FF"),
-    val normalized: Boolean = false
+    val normalized: Boolean = false,
+    val paths: List<List<Pair<Float, Float>>> = emptyList()
 )
 
 /**
- * Full-screen non-touchable overlay canvas that draws glowing boxes, arrows,
- * spotlight rings, geometric shapes (line, triangle, star, heart), and bold
- * floating text/math cards over any running Android app.
+ * Full-screen non-touchable overlay canvas with fast stroke-by-stroke draw animations
+ * for glowing boxes, arrows, circles, geometric shapes, math/text cards, and multi-stroke
+ * vector sketches (built-in cat/dog/house/sun/car/flower/smiley/rocket/fish/tree or AI paths).
  */
 class ScreenAnnotationView(context: Context) : View(context) {
 
     private var annotations: List<ScreenAnnotation> = emptyList()
+    private var animStartMs: Long = 0L
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -75,9 +79,12 @@ class ScreenAnnotationView(context: Context) : View(context) {
 
     private val rect = RectF()
     private val path = Path()
+    private val partialPath = Path()
+    private val pathMeasure = PathMeasure()
 
     fun setAnnotations(items: List<ScreenAnnotation>) {
         annotations = items
+        animStartMs = SystemClock.uptimeMillis()
         invalidate()
     }
 
@@ -87,6 +94,10 @@ class ScreenAnnotationView(context: Context) : View(context) {
 
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
+        val elapsed = (SystemClock.uptimeMillis() - animStartMs).coerceAtLeast(0L)
+        // Fast crisp draw-on reveal (~480ms for boxes/shapes, ~950ms for multi-stroke sketches).
+        val shapeProgress = easeOutCubic((elapsed / 420f).coerceIn(0f, 1f))
+        val sketchProgress = easeOutCubic((elapsed / 980f).coerceIn(0f, 1f))
         val t = (System.currentTimeMillis() % 1800L) / 1800f
         val pulse = 0.65f + 0.35f * sin(t * 2f * Math.PI).toFloat()
 
@@ -103,7 +114,7 @@ class ScreenAnnotationView(context: Context) : View(context) {
             glowPaint.color = Color.argb(glowAlpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
             glowPaint.strokeWidth = dp(8.5f)
             strokePaint.color = baseColor
-            strokePaint.strokeWidth = dp(3.0f)
+            strokePaint.strokeWidth = dp(3.1f)
 
             when (item.kind) {
                 AnnotationKind.BOX -> {
@@ -113,38 +124,46 @@ class ScreenAnnotationView(context: Context) : View(context) {
                     val bottom = maxOf(y1, y2).coerceAtLeast(top + dp(36f))
                     rect.set(left, top, right, bottom)
                     val radius = dp(16f)
-                    fillPaint.color = Color.argb(38, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                    canvas.drawRoundRect(rect, radius, radius, fillPaint)
-                    canvas.drawRoundRect(rect, radius, radius, glowPaint)
-                    canvas.drawRoundRect(rect, radius, radius, strokePaint)
-                    if (item.label.isNotBlank()) {
+                    path.reset()
+                    path.addRoundRect(rect, radius, radius, Path.Direction.CW)
+                    if (shapeProgress > 0.6f) {
+                        val fillA = (40 * ((shapeProgress - 0.6f) / 0.4f)).toInt().coerceIn(0, 40)
+                        fillPaint.color = Color.argb(fillA, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                    }
+                    drawAnimatedPath(canvas, path, shapeProgress)
+                    if (item.label.isNotBlank() && shapeProgress > 0.45f) {
                         drawLabelPill(canvas, item.label, left, (top - dp(10f)), baseColor, w, h, anchorBottom = true)
                     }
                 }
                 AnnotationKind.CIRCLE -> {
-                    val r = maxOf(dp(34f), if (x2 > 0f) x2 * sx else dp(60f)) * (0.95f + 0.06f * pulse)
-                    fillPaint.color = Color.argb(34, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                    canvas.drawCircle(x1, y1, r, fillPaint)
-                    canvas.drawCircle(x1, y1, r, glowPaint)
-                    canvas.drawCircle(x1, y1, r, strokePaint)
-                    if (item.label.isNotBlank()) {
+                    val r = maxOf(dp(34f), if (x2 > 0f) x2 * sx else dp(60f)) * (0.95f + 0.05f * pulse)
+                    path.reset()
+                    path.addCircle(x1, y1, r, Path.Direction.CW)
+                    if (shapeProgress > 0.6f) {
+                        fillPaint.color = Color.argb((34 * ((shapeProgress - 0.6f) / 0.4f)).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                        canvas.drawCircle(x1, y1, r, fillPaint)
+                    }
+                    drawAnimatedPath(canvas, path, shapeProgress)
+                    if (item.label.isNotBlank() && shapeProgress > 0.5f) {
                         drawLabelPill(canvas, item.label, x1 - dp(60f), y1 - r - dp(10f), baseColor, w, h, anchorBottom = true)
                     }
                 }
                 AnnotationKind.ARROW -> {
-                    canvas.drawLine(x1, y1, x2, y2, glowPaint)
-                    canvas.drawLine(x1, y1, x2, y2, strokePaint)
-                    drawArrowHead(canvas, x1, y1, x2, y2, baseColor)
+                    val ex = x1 + (x2 - x1) * shapeProgress
+                    val ey = y1 + (y2 - y1) * shapeProgress
+                    canvas.drawLine(x1, y1, ex, ey, glowPaint)
+                    canvas.drawLine(x1, y1, ex, ey, strokePaint)
+                    if (shapeProgress > 0.72f) drawArrowHead(canvas, x1, y1, ex, ey, baseColor)
                     if (item.label.isNotBlank()) {
                         drawLabelPill(canvas, item.label, x1 - dp(40f), y1 - dp(12f), baseColor, w, h, anchorBottom = true)
                     }
                 }
                 AnnotationKind.LINE -> {
-                    canvas.drawLine(x1, y1, x2, y2, glowPaint)
-                    canvas.drawLine(x1, y1, x2, y2, strokePaint)
-                    if (item.label.isNotBlank()) {
-                        drawLabelPill(canvas, item.label, (x1 + x2) / 2f - dp(40f), minOf(y1, y2) - dp(12f), baseColor, w, h, anchorBottom = true)
-                    }
+                    val ex = x1 + (x2 - x1) * shapeProgress
+                    val ey = y1 + (y2 - y1) * shapeProgress
+                    canvas.drawLine(x1, y1, ex, ey, glowPaint)
+                    canvas.drawLine(x1, y1, ex, ey, strokePaint)
                 }
                 AnnotationKind.TRIANGLE -> {
                     val r = maxOf(dp(56f), if (x2 > 0f) x2 * sx else dp(90f))
@@ -153,10 +172,7 @@ class ScreenAnnotationView(context: Context) : View(context) {
                     path.lineTo(x1 + r * 0.92f, y1 + r * 0.68f)
                     path.lineTo(x1 - r * 0.92f, y1 + r * 0.68f)
                     path.close()
-                    drawStyledPath(canvas, baseColor)
-                    if (item.label.isNotBlank()) {
-                        drawLabelPill(canvas, item.label, x1 - dp(50f), y1 - r - dp(12f), baseColor, w, h, anchorBottom = true)
-                    }
+                    drawStyledAnimatedPath(canvas, baseColor, shapeProgress)
                 }
                 AnnotationKind.STAR -> {
                     val outerR = maxOf(dp(54f), if (x2 > 0f) x2 * sx else dp(88f))
@@ -170,10 +186,7 @@ class ScreenAnnotationView(context: Context) : View(context) {
                         if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                     }
                     path.close()
-                    drawStyledPath(canvas, baseColor)
-                    if (item.label.isNotBlank()) {
-                        drawLabelPill(canvas, item.label, x1 - dp(50f), y1 - outerR - dp(12f), baseColor, w, h, anchorBottom = true)
-                    }
+                    drawStyledAnimatedPath(canvas, baseColor, shapeProgress)
                 }
                 AnnotationKind.HEART -> {
                     val s = maxOf(dp(48f), if (x2 > 0f) x2 * sx else dp(84f))
@@ -182,26 +195,105 @@ class ScreenAnnotationView(context: Context) : View(context) {
                     path.cubicTo(x1 - s * 1.15f, y1 - s * 0.05f, x1 - s * 0.68f, y1 - s * 0.98f, x1, y1 - s * 0.36f)
                     path.cubicTo(x1 + s * 0.68f, y1 - s * 0.98f, x1 + s * 1.15f, y1 - s * 0.05f, x1, y1 + s * 0.65f)
                     path.close()
-                    drawStyledPath(canvas, baseColor)
-                    if (item.label.isNotBlank()) {
-                        drawLabelPill(canvas, item.label, x1 - dp(50f), y1 - s - dp(8f), baseColor, w, h, anchorBottom = true)
-                    }
+                    drawStyledAnimatedPath(canvas, baseColor, shapeProgress)
+                }
+                AnnotationKind.SKETCH -> {
+                    drawAnimatedSketch(canvas, item, w, h, baseColor, sketchProgress)
                 }
                 AnnotationKind.TEXT -> {
-                    drawHeroTextCard(canvas, item.label.ifBlank { "Galaxy Agent" }, x1, y1, baseColor, w, h)
+                    drawHeroTextCard(canvas, item.label.ifBlank { "Galaxy Agent" }, x1, y1, baseColor, w, h, shapeProgress)
                 }
             }
         }
 
-        // Keep pulsing gently while annotations are displayed.
         postInvalidateOnAnimation()
     }
 
-    private fun drawStyledPath(canvas: Canvas, baseColor: Int) {
-        fillPaint.color = Color.argb(46, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-        canvas.drawPath(path, fillPaint)
-        canvas.drawPath(path, glowPaint)
-        canvas.drawPath(path, strokePaint)
+    private fun drawAnimatedPath(canvas: Canvas, src: Path, progress: Float) {
+        if (progress >= 0.999f) {
+            canvas.drawPath(src, glowPaint)
+            canvas.drawPath(src, strokePaint)
+            return
+        }
+        pathMeasure.setPath(src, false)
+        val len = pathMeasure.length
+        partialPath.reset()
+        pathMeasure.getSegment(0f, len * progress, partialPath, true)
+        canvas.drawPath(partialPath, glowPaint)
+        canvas.drawPath(partialPath, strokePaint)
+    }
+
+    private fun drawStyledAnimatedPath(canvas: Canvas, baseColor: Int, progress: Float) {
+        if (progress > 0.72f) {
+            fillPaint.color = Color.argb((44 * ((progress - 0.72f) / 0.28f)).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+            canvas.drawPath(path, fillPaint)
+        }
+        drawAnimatedPath(canvas, path, progress)
+    }
+
+    private fun drawAnimatedSketch(
+        canvas: Canvas,
+        item: ScreenAnnotation,
+        screenW: Float,
+        screenH: Float,
+        baseColor: Int,
+        progress: Float
+    ) {
+        val strokes = item.paths
+        if (strokes.isEmpty()) return
+        val total = strokes.size.toFloat()
+        val revealedStrokes = progress * total
+
+        // Faint glass backing pad so sketches pop over busy home screens / apps.
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = Float.MIN_VALUE
+        var maxY = Float.MIN_VALUE
+        val scaleX = if (item.normalized) screenW / 1000f else 1f
+        val scaleY = if (item.normalized) screenH / 1000f else 1f
+
+        for (poly in strokes) {
+            for ((px, py) in poly) {
+                val x = px * scaleX
+                val y = py * scaleY
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+        if (minX < maxX && minY < maxY) {
+            rect.set(
+                (minX - dp(22f)).coerceAtLeast(dp(12f)),
+                (minY - dp(22f)).coerceAtLeast(dp(42f)),
+                (maxX + dp(22f)).coerceAtMost(screenW - dp(12f)),
+                (maxY + dp(26f)).coerceAtMost(screenH - dp(32f))
+            )
+            labelBgPaint.color = Color.parseColor("#B8060B16")
+            canvas.drawRoundRect(rect, dp(24f), dp(24f), labelBgPaint)
+            labelBorderPaint.color = Color.argb(120, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+            canvas.drawRoundRect(rect, dp(24f), dp(24f), labelBorderPaint)
+            labelBgPaint.color = Color.parseColor("#E0070C18")
+        }
+
+        strokePaint.strokeWidth = dp(4.0f)
+        glowPaint.strokeWidth = dp(10.0f)
+        for ((idx, poly) in strokes.withIndex()) {
+            if (poly.size < 2) continue
+            val segProgress = (revealedStrokes - idx).coerceIn(0f, 1f)
+            if (segProgress <= 0f) break
+            path.reset()
+            path.moveTo(poly[0].first * scaleX, poly[0].second * scaleY)
+            for (i in 1 until poly.size) {
+                path.lineTo(poly[i].first * scaleX, poly[i].second * scaleY)
+            }
+            drawAnimatedPath(canvas, path, segProgress)
+        }
+        strokePaint.strokeWidth = dp(3.1f)
+        glowPaint.strokeWidth = dp(8.5f)
+        if (item.label.isNotBlank() && progress > 0.35f) {
+            drawLabelPill(canvas, item.label, rect.left + dp(8f), rect.top - dp(8f), baseColor, screenW, screenH, anchorBottom = true)
+        }
     }
 
     private fun drawHeroTextCard(
@@ -211,7 +303,8 @@ class ScreenAnnotationView(context: Context) : View(context) {
         cy: Float,
         accentColor: Int,
         screenW: Float,
-        screenH: Float
+        screenH: Float,
+        progress: Float
     ) {
         val display = if (text.length > 36) text.take(35) + "…" else text
         val maxTextW = screenW - dp(72f)
@@ -222,7 +315,7 @@ class ScreenAnnotationView(context: Context) : View(context) {
         }
         val fm = heroTextPaint.fontMetrics
         val textH = fm.descent - fm.ascent
-        val sub = "Galaxy Agent Drawing"
+        val sub = "Galaxy Agent"
         val subH = dp(18f)
         val cardW = min(screenW - dp(32f), maxOf(dp(180f), heroTextPaint.measureText(display) + dp(48f)))
         val cardH = textH + subH + dp(34f)
@@ -232,13 +325,18 @@ class ScreenAnnotationView(context: Context) : View(context) {
         rect.set(left, top, left + cardW, top + cardH)
         val radius = dp(24f)
         canvas.drawRoundRect(rect, radius, radius, labelBgPaint)
-        canvas.drawRoundRect(rect, radius, radius, glowPaint)
-        labelBorderPaint.color = accentColor
-        canvas.drawRoundRect(rect, radius, radius, labelBorderPaint)
+        path.reset()
+        path.addRoundRect(rect, radius, radius, Path.Direction.CW)
+        drawAnimatedPath(canvas, path, progress)
 
+        val alpha = (255 * progress).toInt().coerceIn(0, 255)
+        heroTextPaint.alpha = alpha
+        heroSubPaint.alpha = alpha
         val baseline = top + dp(18f) - fm.ascent
         canvas.drawText(display, left + cardW / 2f, baseline, heroTextPaint)
         canvas.drawText(sub, left + cardW / 2f, top + cardH - dp(14f), heroSubPaint)
+        heroTextPaint.alpha = 255
+        heroSubPaint.alpha = 255
     }
 
     private fun drawArrowHead(canvas: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, color: Int) {
@@ -292,9 +390,119 @@ class ScreenAnnotationView(context: Context) : View(context) {
         canvas.drawText(clipped, left + padH, top + padV - fm.ascent, labelTextPaint)
     }
 
+    private fun easeOutCubic(x: Float): Float {
+        val inv = 1f - x
+        return 1f - inv * inv * inv
+    }
+
     private fun dp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 
     private fun sp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+}
+
+/** Crisp built-in vector sketches (normalized 0..1000 coordinates) for instant drawing! */
+object SketchPresets {
+    fun byName(raw: String): List<List<Pair<Float, Float>>>? {
+        val k = raw.lowercase()
+        return when {
+            k.contains("cat") || k.contains("kitty") || k.contains("kitten") -> cat()
+            k.contains("house") || k.contains("home") -> house()
+            k.contains("smiley") || k.contains("smile") || k.contains("happy face") || k.contains("emoji") -> smiley()
+            k.contains("sun") -> sun()
+            k.contains("fish") -> fish()
+            k.contains("flower") -> flower()
+            else -> null
+        }
+    }
+
+    private fun arcCircle(cx: Float, cy: Float, rx: Float, ry: Float, steps: Int = 24): List<Pair<Float, Float>> {
+        val pts = mutableListOf<Pair<Float, Float>>()
+        for (i in 0..steps) {
+            val a = (2.0 * Math.PI * i) / steps
+            pts.add((cx + rx * cos(a).toFloat()) to (cy + ry * sin(a).toFloat()))
+        }
+        return pts
+    }
+
+    private fun cat(): List<List<Pair<Float, Float>>> = listOf(
+        // Head outline
+        arcCircle(500f, 470f, 220f, 190f, 28),
+        // Left ear
+        listOf(330f to 360f, 290f to 200f, 430f to 300f),
+        // Right ear
+        listOf(670f to 360f, 710f to 200f, 570f to 300f),
+        // Left eye
+        arcCircle(420f, 440f, 24f, 28f, 16),
+        // Right eye
+        arcCircle(580f, 440f, 24f, 28f, 16),
+        // Nose triangle
+        listOf(480f to 500f, 520f to 500f, 500f to 526f, 480f to 500f),
+        // Smile left & right
+        listOf(500f to 526f, 480f to 555f, 448f to 552f),
+        listOf(500f to 526f, 520f to 555f, 552f to 552f),
+        // Whiskers left
+        listOf(380f to 500f, 210f to 475f),
+        listOf(380f to 522f, 200f to 522f),
+        listOf(380f to 544f, 215f to 568f),
+        // Whiskers right
+        listOf(620f to 500f, 790f to 475f),
+        listOf(620f to 522f, 800f to 522f),
+        listOf(620f to 544f, 785f to 568f)
+    )
+
+    private fun house(): List<List<Pair<Float, Float>>> = listOf(
+        // Roof
+        listOf(240f to 440f, 500f to 250f, 760f to 440f, 240f to 440f),
+        // Walls
+        listOf(290f to 440f, 290f to 700f, 710f to 700f, 710f to 440f),
+        // Door
+        listOf(450f to 700f, 450f to 560f, 550f to 560f, 550f to 700f),
+        // Windows
+        listOf(330f to 490f, 410f to 490f, 410f to 555f, 330f to 555f, 330f to 490f),
+        listOf(590f to 490f, 670f to 490f, 670f to 555f, 590f to 555f, 590f to 490f)
+    )
+
+    private fun smiley(): List<List<Pair<Float, Float>>> {
+        val smile = (25..155 step 10).map { deg ->
+            val rad = Math.toRadians(deg.toDouble())
+            (500f + 135f * cos(rad).toFloat()) to (485f + 100f * sin(rad).toFloat())
+        }
+        return listOf(
+            arcCircle(500f, 470f, 230f, 210f, 32),
+            arcCircle(420f, 415f, 24f, 26f, 16),
+            arcCircle(580f, 415f, 24f, 26f, 16),
+            smile
+        )
+    }
+
+    private fun sun(): List<List<Pair<Float, Float>>> {
+        val rays = (0 until 8).map { i ->
+            val a = Math.toRadians(i * 45.0)
+            listOf(
+                (500f + 150f * cos(a).toFloat()) to (470f + 140f * sin(a).toFloat()),
+                (500f + 250f * cos(a).toFloat()) to (470f + 230f * sin(a).toFloat())
+            )
+        }
+        return listOf(arcCircle(500f, 470f, 120f, 110f, 28)) + rays
+    }
+
+    private fun fish(): List<List<Pair<Float, Float>>> = listOf(
+        arcCircle(470f, 470f, 210f, 125f, 28),
+        listOf(670f to 470f, 800f to 360f, 800f to 580f, 670f to 470f),
+        arcCircle(355f, 445f, 18f, 18f, 14),
+        listOf(420f to 360f, 490f to 300f, 540f to 365f)
+    )
+
+    private fun flower(): List<List<Pair<Float, Float>>> {
+        val petals = (0 until 6).map { i ->
+            val a = Math.toRadians(i * 60.0)
+            arcCircle(500f + 110f * cos(a).toFloat(), 410f + 100f * sin(a).toFloat(), 66f, 60f, 18)
+        }
+        return petals + listOf(
+            arcCircle(500f, 410f, 52f, 48f, 20),
+            listOf(500f to 540f, 500f to 730f)
+        )
+    }
 }
