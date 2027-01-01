@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -61,6 +62,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,16 +88,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -107,15 +116,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val AmoledBlack = Color(0xFF000000)
-private val GlassFill = Color(0xB80A0F18)
-private val GlassChipFill = Color(0x22FFFFFF)
 private val AccentCyan = Color(0xFF00E5FF)
-private val AccentViolet = Color(0xFF7C4DFF)
+private val AccentAqua = Color(0xFF64FFDA)
+private val AccentViolet = Color(0xFF8B5CF6)
+private val AccentPink = Color(0xFFFF4D9D)
 private val AccentEmerald = Color(0xFF00E676)
 private val AccentAmber = Color(0xFFFFD740)
 private val AccentRed = Color(0xFFFF5252)
-private val TextPrimary = Color(0xFFF2F5FA)
-private val TextMuted = Color(0xFF8C9BB0)
+private val TextPrimary = Color(0xFFF5F8FF)
+private val TextMuted = Color(0xFF93A4BD)
 
 class MainActivity : ComponentActivity() {
 
@@ -188,9 +197,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == "com.realm.galaxyagent.ACTION_TRIGGER") {
             val cmd = intent.getStringExtra("command")?.trim()
-            if (!cmd.isNullOrEmpty()) {
-                triggerCommand.value = cmd
-            }
+            if (!cmd.isNullOrEmpty()) triggerCommand.value = cmd
         }
     }
 
@@ -208,6 +215,7 @@ class MainActivity : ComponentActivity() {
         val appLauncher = remember { AppLauncher(context.applicationContext) }
         val executor = remember { AgentExecutor(context.applicationContext, appLauncher, llmClient) }
         val modelManager = remember { ModelManager(context.applicationContext) }
+        val appUpdater = remember { AppUpdater(context.applicationContext, prefs) }
 
         var commandInput by remember { mutableStateOf("") }
         var llmMode by remember { mutableStateOf(llmClient.getSavedMode()) }
@@ -222,8 +230,17 @@ class MainActivity : ComponentActivity() {
         var liveGoal by remember { mutableStateOf(llmClient.getSavedLiveGoal()) }
         var modelList by remember { mutableStateOf<List<File>>(modelManager.listModels()) }
         var settingsExpanded by remember { mutableStateOf(false) }
-
         var isTestingConnection by remember { mutableStateOf(false) }
+
+        // Updater state
+        var autoUpdate by remember { mutableStateOf(appUpdater.autoUpdateEnabled()) }
+        var checkingUpdate by remember { mutableStateOf(false) }
+        var downloadingUpdate by remember { mutableStateOf(false) }
+        var updateProgress by remember { mutableFloatStateOf(0f) }
+        var updateStatus by remember { mutableStateOf("Installed v${appUpdater.installedVersionName()} (build #${appUpdater.installedBuildCode()})") }
+        var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+        var needsInstallPerm by remember { mutableStateOf(false) }
+
         val logs = remember { mutableStateListOf<String>() }
         val listState = rememberLazyListState()
 
@@ -232,27 +249,37 @@ class MainActivity : ComponentActivity() {
         val accEnabledInSettings = remember(resumeTick, accConnected) {
             AgentAccessibilityService.isEnabledInSettings(context)
         }
-        val overlayAllowed = remember(resumeTick) {
-            OverlayService.canDrawOverlays(context)
-        }
+        val overlayAllowed = remember(resumeTick) { OverlayService.canDrawOverlays(context) }
         val batteryUnrestricted = remember(resumeTick) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            pm.isIgnoringBatteryOptimizations(context.packageName)
+            (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .isIgnoringBatteryOptimizations(context.packageName)
         }
+        val canInstallApk = remember(resumeTick) { appUpdater.canInstall() }
 
         val notifLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestPermission()
         ) { _ -> }
 
-        fun ensureNotifPermission() {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val micLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                OverlayService.startWakeWord(context)
+            } else {
+                Toast.makeText(context, "Mic permission needed for \"Hey Galaxy\"", Toast.LENGTH_SHORT).show()
             }
         }
+
+        fun ensureNotifPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+
+        fun hasMicPermission(): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         fun appendLog(msg: String) {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -284,6 +311,45 @@ class MainActivity : ComponentActivity() {
             if (showFeedback) {
                 appendLog("Saved settings (mode=${llmMode.name}, vision=$useVision)")
                 Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        fun installUpdate(info: UpdateInfo) {
+            if (downloadingUpdate) return
+            downloadingUpdate = true
+            needsInstallPerm = false
+            updateProgress = 0f
+            updateStatus = "Preparing ${info.tagName}..."
+            scope.launch {
+                val res = appUpdater.downloadAndInstall(info) { frac, label ->
+                    scope.launch(Dispatchers.Main) {
+                        updateProgress = frac
+                        updateStatus = label
+                    }
+                }
+                downloadingUpdate = false
+                needsInstallPerm = res.needsPermission
+                updateStatus = res.message
+                appendLog(res.message)
+                if (res.needsPermission) {
+                    appUpdater.openInstallPermission()
+                }
+            }
+        }
+
+        fun checkForUpdates(triggerAutoInstall: Boolean) {
+            if (checkingUpdate || downloadingUpdate) return
+            checkingUpdate = true
+            updateStatus = "Checking GitHub Releases..."
+            scope.launch {
+                val res = appUpdater.checkLatest()
+                checkingUpdate = false
+                updateStatus = res.message
+                availableUpdate = res.info?.takeIf { it.isNewer }
+                appendLog(res.message)
+                if (triggerAutoInstall && res.success && res.info?.isNewer == true) {
+                    installUpdate(res.info)
+                }
             }
         }
 
@@ -332,11 +398,7 @@ class MainActivity : ComponentActivity() {
 
         fun openOverlayPermission() {
             try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             } catch (e: Exception) {
                 appendLog("Overlay settings error: ${e.message}")
             }
@@ -351,27 +413,25 @@ class MainActivity : ComponentActivity() {
         val importLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument()
         ) { uri: Uri? ->
-            if (uri == null) {
-                appendLog("Import cancelled")
-                return@rememberLauncherForActivityResult
-            }
-            val displayName = queryDisplayName(context, uri) ?: "imported_${System.currentTimeMillis()}.gguf"
+            if (uri == null) return@rememberLauncherForActivityResult
+            val name = queryDisplayName(context, uri) ?: "imported_${System.currentTimeMillis()}.gguf"
             scope.launch {
-                appendLog("Importing $displayName...")
-                val res = withContext(Dispatchers.IO) { modelManager.importLocalModel(uri, displayName) }
+                val res = withContext(Dispatchers.IO) { modelManager.importLocalModel(uri, name) }
                 appendLog(res.message)
-                AgentStateBus.update(
-                    status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
-                    message = res.message
-                )
+                AgentStateBus.update(status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR, message = res.message)
                 modelList = modelManager.listModels()
             }
         }
 
-        LaunchedEffect(logs.size) {
-            if (logs.isNotEmpty()) {
-                listState.animateScrollToItem(logs.lastIndex)
+        // Auto-check on launch when Auto Update is enabled.
+        LaunchedEffect(Unit) {
+            if (autoUpdate) {
+                checkForUpdates(triggerAutoInstall = true)
             }
+        }
+
+        LaunchedEffect(logs.size) {
+            if (logs.isNotEmpty()) listState.animateScrollToItem(logs.lastIndex)
         }
 
         LaunchedEffect(incomingCommand) {
@@ -382,19 +442,24 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val infiniteTransition = rememberInfiniteTransition(label = "orb")
+        // Smooth animated liquid shimmer and breathing orb
+        val infiniteTransition = rememberInfiniteTransition(label = "liquid")
         val pulse by infiniteTransition.animateFloat(
             initialValue = 0.55f,
             targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
+            animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "pulse"
+        )
+        val sheenPhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(6500, easing = LinearEasing), RepeatMode.Reverse),
+            label = "sheen"
         )
 
         val orbColor = when {
             busState.isLiveActive -> AccentCyan
+            busState.isWakeActive -> AccentAqua
             busState.isRunning -> AccentViolet
             busState.status == OverlayStatus.ERROR -> AccentRed
             busState.status == OverlayStatus.WARNING -> AccentAmber
@@ -412,46 +477,61 @@ class MainActivity : ComponentActivity() {
         }
 
         val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = AccentCyan,
-            unfocusedBorderColor = Color(0x33FFFFFF),
+            focusedBorderColor = AccentCyan.copy(alpha = 0.85f),
+            unfocusedBorderColor = Color(0x36FFFFFF),
             focusedTextColor = TextPrimary,
             unfocusedTextColor = TextPrimary,
             focusedLabelColor = AccentCyan,
             unfocusedLabelColor = TextMuted,
             cursorColor = AccentCyan,
-            focusedContainerColor = Color(0x40000000),
+            focusedContainerColor = Color(0x3A060B14),
             unfocusedContainerColor = Color(0x28000000)
         )
 
         Box(modifier = Modifier.fillMaxSize().background(AmoledBlack)) {
-            // Subtle ambient AMOLED glow orbs behind frosted glass cards.
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // Soft blurred ambient liquid orbs over pure #000000 AMOLED
+            val orbLayerMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier.fillMaxSize().blur(52.dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Canvas(modifier = orbLayerMod) {
+                val shiftX = (sheenPhase - 0.5f) * size.width * 0.16f
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(AccentCyan.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.15f, size.height * 0.08f),
-                        radius = size.width * 0.65f
+                        colors = listOf(AccentCyan.copy(alpha = 0.28f), Color.Transparent),
+                        center = Offset(size.width * 0.16f + shiftX, size.height * 0.08f),
+                        radius = size.width * 0.55f
                     ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width * 0.15f, size.height * 0.08f)
+                    radius = size.width * 0.55f,
+                    center = Offset(size.width * 0.16f + shiftX, size.height * 0.08f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(AccentViolet.copy(alpha = 0.15f), Color.Transparent),
-                        center = Offset(size.width * 0.9f, size.height * 0.35f),
-                        radius = size.width * 0.6f
+                        colors = listOf(AccentViolet.copy(alpha = 0.30f), Color.Transparent),
+                        center = Offset(size.width * 0.86f - shiftX, size.height * 0.30f),
+                        radius = size.width * 0.52f
                     ),
-                    radius = size.width * 0.6f,
-                    center = Offset(size.width * 0.9f, size.height * 0.35f)
+                    radius = size.width * 0.52f,
+                    center = Offset(size.width * 0.86f - shiftX, size.height * 0.30f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(AccentCyan.copy(alpha = 0.07f), Color.Transparent),
-                        center = Offset(size.width * 0.45f, size.height * 0.88f),
-                        radius = size.width * 0.7f
+                        colors = listOf(AccentPink.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.22f - shiftX, size.height * 0.68f),
+                        radius = size.width * 0.45f
                     ),
-                    radius = size.width * 0.7f,
-                    center = Offset(size.width * 0.45f, size.height * 0.88f)
+                    radius = size.width * 0.45f,
+                    center = Offset(size.width * 0.22f - shiftX, size.height * 0.68f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(AccentAqua.copy(alpha = 0.16f), Color.Transparent),
+                        center = Offset(size.width * 0.78f + shiftX, size.height * 0.90f),
+                        radius = size.width * 0.55f
+                    ),
+                    radius = size.width * 0.55f,
+                    center = Offset(size.width * 0.78f + shiftX, size.height * 0.90f)
                 )
             }
 
@@ -464,7 +544,7 @@ class MainActivity : ComponentActivity() {
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Header with pulsing live orb
+                    // Header with Liquid Orb + Bubble Pill
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -476,34 +556,31 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(42.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        Brush.radialGradient(
+                                        Brush.linearGradient(
                                             listOf(
-                                                orbColor.copy(alpha = if (busState.isLiveActive || busState.isRunning) pulse else 0.75f),
-                                                orbColor.copy(alpha = 0.15f)
+                                                orbColor.copy(alpha = pulse * 0.85f),
+                                                Color(0xAA0A1020),
+                                                AccentViolet.copy(alpha = 0.40f)
                                             )
                                         )
                                     )
-                                    .border(1.dp, orbColor.copy(alpha = 0.8f), CircleShape),
+                                    .border(1.2.dp, Color(0x99FFFFFF), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text("GA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Column {
-                                Text(
-                                    text = "GalaxyAgent",
-                                    color = TextPrimary,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("GalaxyAgent", color = TextPrimary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 Text(
                                     text = when {
-                                        busState.isLiveActive -> "Live Assist Streaming"
-                                        busState.isRunning -> "Executing Autonomous Loop"
-                                        accConnected -> "Ready • Full Control Active"
-                                        else -> "Setup Required"
+                                        busState.isLiveActive -> "Live Vision Active"
+                                        busState.isWakeActive -> "Listening: \"Hey Galaxy\""
+                                        busState.isRunning -> "Executing Task..."
+                                        accConnected -> "Liquid Glass • Ready"
+                                        else -> "Enable Accessibility"
                                     },
                                     color = orbColor,
                                     fontSize = 11.sp
@@ -511,43 +588,69 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Floating Overlay Bubble toggle
-                        Surface(
-                            color = if (busState.isOverlayActive) AccentCyan.copy(alpha = 0.22f) else GlassChipFill,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier
-                                .border(
-                                    1.dp,
-                                    if (busState.isOverlayActive) AccentCyan else Color(0x33FFFFFF),
-                                    RoundedCornerShape(50)
-                                )
-                                .clickable {
-                                    ensureNotifPermission()
-                                    if (!overlayAllowed) {
-                                        openOverlayPermission()
-                                    } else if (busState.isOverlayActive) {
-                                        OverlayService.stopAll(context)
-                                    } else {
-                                        OverlayService.startOverlay(context)
-                                    }
-                                }
+                        LiquidPillButton(
+                            label = when {
+                                !overlayAllowed -> "Grant Overlay"
+                                busState.isOverlayActive -> "Bubble ON"
+                                else -> "Bubble"
+                            },
+                            accent = if (busState.isOverlayActive) AccentCyan else Color(0x66FFFFFF),
+                            active = busState.isOverlayActive,
+                            onClick = {
+                                ensureNotifPermission()
+                                if (!overlayAllowed) openOverlayPermission()
+                                else if (busState.isOverlayActive) OverlayService.stopAll(context)
+                                else OverlayService.startOverlay(context)
+                            }
+                        )
+                    }
+
+                    // Hey Galaxy Wake Word Liquid Glass Card
+                    LiquidGlassCard(glowColor = if (busState.isWakeActive) AccentAqua else AccentCyan, sheen = sheenPhase) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = when {
-                                    !overlayAllowed -> "Grant Overlay"
-                                    busState.isOverlayActive -> "Bubble ON"
-                                    else -> "Bubble OFF"
-                                },
-                                color = if (busState.isOverlayActive) AccentCyan else TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Wake Word: \"Hey Galaxy\"", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(busState.wakeStatus, color = if (busState.isWakeActive) AccentAqua else TextMuted, fontSize = 11.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LiquidPillButton(
+                                    label = "Mic",
+                                    accent = AccentCyan,
+                                    active = false,
+                                    onClick = {
+                                        ensureNotifPermission()
+                                        if (!hasMicPermission()) {
+                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        } else {
+                                            OverlayService.triggerVoiceOnce(context)
+                                        }
+                                    }
+                                )
+                                LiquidPillButton(
+                                    label = if (busState.isWakeActive) "Wake ON" else "Start Wake",
+                                    accent = if (busState.isWakeActive) AccentEmerald else AccentAqua,
+                                    active = busState.isWakeActive,
+                                    onClick = {
+                                        ensureNotifPermission()
+                                        if (busState.isWakeActive) {
+                                            OverlayService.stopWakeWord(context)
+                                        } else if (!hasMicPermission()) {
+                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        } else {
+                                            OverlayService.startWakeWord(context)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    // Permissions & Status Glass Card
-                    GlassCard {
+                    // Permissions & Visual Annotations Card
+                    LiquidGlassCard(glowColor = if (accConnected) AccentEmerald else AccentAmber, sheen = sheenPhase) {
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -564,81 +667,53 @@ class MainActivity : ComponentActivity() {
                                     else -> AccentRed
                                 }
                             )
-                            StatusPill(
-                                label = if (overlayAllowed) "Overlay: ON" else "Overlay: OFF",
-                                color = if (overlayAllowed) AccentCyan else AccentAmber
-                            )
-                            StatusPill(
-                                label = if (batteryUnrestricted) "Battery: OK" else "Battery: Restricted",
-                                color = if (batteryUnrestricted) AccentEmerald else AccentAmber
-                            )
+                            StatusPill(if (overlayAllowed) "Overlay: ON" else "Overlay: OFF", if (overlayAllowed) AccentCyan else AccentAmber)
+                            StatusPill(if (batteryUnrestricted) "Battery: OK" else "Battery: Restricted", if (batteryUnrestricted) AccentEmerald else AccentAmber)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            GlassButton(
-                                label = "Accessibility",
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    try {
-                                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                    } catch (e: Exception) {
-                                        appendLog("Accessibility settings error: ${e.message}")
-                                    }
-                                }
-                            )
-                            GlassButton(
-                                label = "Draw Over Apps",
-                                modifier = Modifier.weight(1f),
-                                onClick = { openOverlayPermission() }
-                            )
-                            GlassButton(
-                                label = if (batteryUnrestricted) "Battery" else "Unrestrict",
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    try {
-                                        val intent = if (!batteryUnrestricted) {
-                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                                data = Uri.parse("package:$packageName")
-                                            }
-                                        } else {
-                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            GlassActionBtn("Accessibility", Modifier.weight(1f)) {
+                                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                    .onFailure { appendLog("Accessibility error: ${it.message}") }
+                            }
+                            GlassActionBtn("Draw Over Apps", Modifier.weight(1f)) { openOverlayPermission() }
+                            GlassActionBtn(if (batteryUnrestricted) "Battery" else "Unrestrict", Modifier.weight(1f)) {
+                                try {
+                                    val intent = if (!batteryUnrestricted) {
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:$packageName")
                                         }
-                                        startActivity(intent)
-                                    } catch (_: Exception) {
-                                        try {
-                                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                        } catch (e2: Exception) {
-                                            appendLog("Battery settings error: ${e2.message}")
-                                        }
+                                    } else {
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                     }
+                                    startActivity(intent)
+                                } catch (_: Exception) {
+                                    runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                                 }
-                            )
+                            }
                         }
                     }
 
-                    // Autonomous Command Runner Glass Card
-                    GlassCard(glowColor = if (busState.isRunning) AccentViolet else AccentCyan) {
+                    // Command Runner Liquid Glass Card
+                    LiquidGlassCard(glowColor = if (busState.isRunning) AccentViolet else AccentCyan, sheen = sheenPhase) {
                         val backendLabel = when (llmMode) {
                             LlmMode.LOCAL -> "Local • $localEndpoint"
                             LlmMode.GEMINI -> "Gemini • $geminiModel${if (useVision) " + Vision" else ""}"
                         }
-                        Text(
-                            text = backendLabel,
-                            color = TextMuted,
-                            fontSize = 11.sp
-                        )
+                        Text(backendLabel, color = TextMuted, fontSize = 11.sp)
+
                         OutlinedTextField(
                             value = commandInput,
                             onValueChange = { commandInput = it },
-                            label = { Text("Command or Multi-Step Goal") },
-                            placeholder = { Text("e.g. open WhatsApp and send hi to Rahul") },
+                            label = { Text("Task or Multi-Step Command") },
+                            placeholder = { Text("e.g. open WhatsApp and send hello to Rahul") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                             maxLines = 3,
                             enabled = !busState.isRunning,
                             colors = fieldColors,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -650,7 +725,7 @@ class MainActivity : ComponentActivity() {
                             Button(
                                 modifier = Modifier.weight(1f).height(46.dp),
                                 enabled = !busState.isRunning,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = AccentCyan,
                                     contentColor = Color.Black,
@@ -659,11 +734,7 @@ class MainActivity : ComponentActivity() {
                                 onClick = { executeCommand(commandInput) }
                             ) {
                                 if (busState.isRunning) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                                     Spacer(Modifier.width(8.dp))
                                     Text("Running...", color = Color.White, fontWeight = FontWeight.Bold)
                                 } else {
@@ -673,11 +744,8 @@ class MainActivity : ComponentActivity() {
                             if (busState.isRunning) {
                                 Button(
                                     modifier = Modifier.height(46.dp),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AccentRed,
-                                        contentColor = Color.White
-                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                                     onClick = { AgentStateBus.requestStop() }
                                 ) {
                                     Text("Stop", fontWeight = FontWeight.Bold)
@@ -685,7 +753,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Quick Test Preset Chips
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -702,12 +769,51 @@ class MainActivity : ComponentActivity() {
                                 commandInput = "turn off mobile hotspot"
                                 executeCommand("turn off mobile hotspot")
                             }
-                            QuickPill("Flash") {
-                                executeCommand("toggle flashlight")
+                            QuickPill("Flash") { executeCommand("toggle flashlight") }
+                            QuickPill("WA Demo") { commandInput = "open WhatsApp and send hello to Mom" }
+                            QuickPill("Demo Arrow") {
+                                ensureNotifPermission()
+                                if (!overlayAllowed) openOverlayPermission()
+                                else {
+                                    OverlayService.startOverlay(context)
+                                    AgentStateBus.setAnnotations(
+                                        listOf(
+                                            ScreenAnnotation(
+                                                kind = AnnotationKind.ARROW,
+                                                x1 = 220f,
+                                                y1 = 320f,
+                                                x2 = 760f,
+                                                y2 = 470f,
+                                                label = "Tap here to continue?",
+                                                colorHex = AndroidColor.parseColor("#FFAB40"),
+                                                normalized = true
+                                            )
+                                        )
+                                    )
+                                }
                             }
-                            QuickPill("WA Demo") {
-                                commandInput = "open WhatsApp and send hello to Mom"
+                            QuickPill("Demo Box") {
+                                ensureNotifPermission()
+                                if (!overlayAllowed) openOverlayPermission()
+                                else {
+                                    OverlayService.startOverlay(context)
+                                    AgentStateBus.setAnnotations(
+                                        listOf(
+                                            ScreenAnnotation(
+                                                kind = AnnotationKind.BOX,
+                                                x1 = 120f,
+                                                y1 = 360f,
+                                                x2 = 880f,
+                                                y2 = 520f,
+                                                label = "Need confirmation",
+                                                colorHex = AndroidColor.parseColor("#00E5FF"),
+                                                normalized = true
+                                            )
+                                        )
+                                    )
+                                }
                             }
+                            QuickPill("Clear Marks") { AgentStateBus.clearAnnotations() }
                             QuickPill("Lock") { executeQuickAction("lock_screen", "Lock Screen") }
                             QuickPill("Home") { executeQuickAction("home", "Home") }
                             QuickPill("Back") { executeQuickAction("back", "Back") }
@@ -717,7 +823,6 @@ class MainActivity : ComponentActivity() {
                             QuickPill("Shot") { executeQuickAction("screenshot", "Screenshot") }
                         }
 
-                        // Glass status banner
                         Surface(
                             color = statusColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(14.dp),
@@ -731,41 +836,23 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (busState.isRunning || busState.isLiveActive) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = statusColor
-                                    )
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = statusColor)
                                 }
-                                Text(
-                                    text = busState.message,
-                                    color = statusColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Text(busState.message, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
 
-                    // Continuous Live Assist (Gemini Live-style) Glass Card
-                    GlassCard(glowColor = if (busState.isLiveActive) AccentCyan else Color(0x28FFFFFF)) {
+                    // Live Screen Assist Card
+                    LiquidGlassCard(glowColor = if (busState.isLiveActive) AccentCyan else AccentViolet, sheen = sheenPhase) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Live Screen Assist",
-                                    color = TextPrimary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Continuously reads screen & sends screenshots like Gemini Live",
-                                    color = TextMuted,
-                                    fontSize = 11.sp
-                                )
+                                Text("Live Screen Assist", color = TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Streams screenshots & draws boxes/arrows to guide you", color = TextMuted, fontSize = 11.sp)
                             }
                             Button(
                                 shape = RoundedCornerShape(50),
@@ -780,13 +867,6 @@ class MainActivity : ComponentActivity() {
                                         OverlayService.stopLiveAssist(context)
                                         appendLog("Stopped Live Screen Assist")
                                     } else {
-                                        if (!overlayAllowed) {
-                                            Toast.makeText(
-                                                context,
-                                                "Tip: grant Draw Over Apps for floating live bubble",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
                                         OverlayService.startLiveAssist(context)
                                         appendLog("Started Live Screen Assist (${liveIntervalSec}s, vision=$useVision, autoAct=$liveAutoAct)")
                                     }
@@ -803,18 +883,14 @@ class MainActivity : ComponentActivity() {
                                 prefs.edit().putString(LlmClient.PREF_LIVE_GOAL, it.trim()).apply()
                             },
                             label = { Text("Live Goal (optional)") },
-                            placeholder = { Text("e.g. Guide me or auto-complete tasks") },
+                            placeholder = { Text("Guide me or point out buttons") },
                             singleLine = true,
                             colors = fieldColors,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Send Screenshots (Vision)", color = TextPrimary, fontSize = 12.sp)
                             Switch(
                                 checked = useVision,
@@ -826,11 +902,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Auto-Act on Live Screen", color = TextPrimary, fontSize = 12.sp)
                             Switch(
                                 checked = liveAutoAct,
@@ -842,11 +914,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Interval:", color = TextMuted, fontSize = 12.sp)
                             listOf(2, 4, 6, 10).forEach { sec ->
                                 FilterChip(
@@ -866,13 +934,91 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Execution Log Glass Card
-                    GlassCard {
+                    // App Updates Liquid Glass Card (Direct check & Auto-update)
+                    LiquidGlassCard(glowColor = if (availableUpdate != null) AccentEmerald else AccentCyan, sheen = sheenPhase) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("App Updates (GitHub)", color = TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(updateStatus, color = if (availableUpdate != null) AccentEmerald else TextMuted, fontSize = 11.sp)
+                            }
+                            if (!canInstallApk) {
+                                TextButton(onClick = { appUpdater.openInstallPermission() }) {
+                                    Text("Allow Install", color = AccentAmber, fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Update", color = TextPrimary, fontSize = 12.sp)
+                                Text("Checks & downloads latest release on launch", color = TextMuted, fontSize = 10.sp)
+                            }
+                            Switch(
+                                checked = autoUpdate,
+                                onCheckedChange = {
+                                    autoUpdate = it
+                                    appUpdater.setAutoUpdateEnabled(it)
+                                    appendLog("Auto Update ${if (it) "enabled" else "disabled"}")
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = AccentEmerald, checkedTrackColor = AccentEmerald.copy(alpha = 0.35f))
+                            )
+                        }
+
+                        if (downloadingUpdate) {
+                            LinearProgressIndicator(
+                                progress = { updateProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
+                                color = AccentEmerald,
+                                trackColor = Color(0x33FFFFFF)
+                            )
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                enabled = !checkingUpdate && !downloadingUpdate,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan.copy(alpha = 0.22f), contentColor = AccentCyan),
+                                onClick = { checkForUpdates(triggerAutoInstall = false) }
+                            ) {
+                                if (checkingUpdate) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentCyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Checking...")
+                                } else {
+                                    Text("Directly Check for Updates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            availableUpdate?.let { info ->
+                                Button(
+                                    enabled = !downloadingUpdate,
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color.Black),
+                                    onClick = { installUpdate(info) }
+                                ) {
+                                    Text("Install ${info.tagName}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (needsInstallPerm) {
+                            OutlinedButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                onClick = { appUpdater.openInstallPermission() }
+                            ) {
+                                Text("Grant 'Install Unknown Apps' Permission", color = AccentAmber, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    // Execution Log Glass Card
+                    LiquidGlassCard(sheen = sheenPhase) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Execution Log (${logs.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Row {
                                 TextButton(onClick = { if (logs.isNotEmpty()) copyToClipboard("log", logs.joinToString("\n")) }) {
@@ -898,45 +1044,26 @@ class MainActivity : ComponentActivity() {
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 if (logs.isEmpty()) {
-                                    item {
-                                        Text(
-                                            "No events yet.",
-                                            color = TextMuted,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp
-                                        )
-                                    }
+                                    item { Text("No events yet.", color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
                                 } else {
                                     items(logs) { line ->
                                         val color = when {
-                                            line.contains("error", ignoreCase = true) ||
-                                                line.contains("failed", ignoreCase = true) -> AccentRed
-                                            line.contains("Success:", ignoreCase = true) ||
-                                                line.contains("Done:", ignoreCase = true) ||
-                                                line.contains("LLM OK", ignoreCase = true) -> AccentEmerald
-                                            line.contains("Fallback", ignoreCase = true) ||
-                                                line.contains("Note:", ignoreCase = true) -> AccentAmber
+                                            line.contains("error", ignoreCase = true) || line.contains("failed", ignoreCase = true) -> AccentRed
+                                            line.contains("Success:", ignoreCase = true) || line.contains("Done:", ignoreCase = true) || line.contains("LLM OK", ignoreCase = true) -> AccentEmerald
+                                            line.contains("Fallback", ignoreCase = true) || line.contains("Note:", ignoreCase = true) || line.contains("Ask user:", ignoreCase = true) -> AccentAmber
                                             else -> Color(0xFFD6DEEB)
                                         }
-                                        Text(
-                                            text = line,
-                                            color = color,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            lineHeight = 14.sp
-                                        )
+                                        Text(line, color = color, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Collapsible AI & Model Settings Glass Card
-                    GlassCard {
+                    // Collapsible AI & Model Settings Card
+                    LiquidGlassCard(sheen = sheenPhase) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { settingsExpanded = !settingsExpanded },
+                            modifier = Modifier.fillMaxWidth().clickable { settingsExpanded = !settingsExpanded },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -954,11 +1081,7 @@ class MainActivity : ComponentActivity() {
                                         appendLog("Switched backend to LOCAL")
                                     },
                                     label = { Text("Local 127.0.0.1") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentCyan.copy(alpha = 0.25f),
-                                        selectedLabelColor = AccentCyan,
-                                        labelColor = TextMuted
-                                    )
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AccentCyan.copy(alpha = 0.25f), selectedLabelColor = AccentCyan, labelColor = TextMuted)
                                 )
                                 FilterChip(
                                     selected = llmMode == LlmMode.GEMINI,
@@ -968,11 +1091,7 @@ class MainActivity : ComponentActivity() {
                                         appendLog("Switched backend to GEMINI")
                                     },
                                     label = { Text("Gemini API") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentViolet.copy(alpha = 0.30f),
-                                        selectedLabelColor = TextPrimary,
-                                        labelColor = TextMuted
-                                    )
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AccentViolet.copy(alpha = 0.30f), selectedLabelColor = TextPrimary, labelColor = TextMuted)
                                 )
                             }
 
@@ -1039,10 +1158,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     modifier = Modifier.weight(1f),
                                     enabled = !isTestingConnection,
@@ -1054,12 +1170,7 @@ class MainActivity : ComponentActivity() {
                                         AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Testing ${llmMode.name} connection...")
                                         scope.launch {
                                             try {
-                                                val res = llmClient.testConnection(
-                                                    mode = llmMode,
-                                                    apiKey = apiKey,
-                                                    localEndpoint = localEndpoint,
-                                                    geminiModel = geminiModel
-                                                )
+                                                val res = llmClient.testConnection(llmMode, apiKey, localEndpoint, geminiModel)
                                                 if (res.success) {
                                                     val msg = "Connection OK (${res.endpoint}, ${res.latencyMs}ms)"
                                                     appendLog("Success: $msg")
@@ -1083,88 +1194,99 @@ class MainActivity : ComponentActivity() {
                                         Text("Test Connection")
                                     }
                                 }
-                                OutlinedButton(
-                                    shape = RoundedCornerShape(14.dp),
-                                    onClick = { saveSettings(showFeedback = true) }
-                                ) {
+                                OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = { saveSettings(showFeedback = true) }) {
                                     Text("Save", color = TextPrimary)
                                 }
                             }
 
                             if (llmMode == LlmMode.LOCAL) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassButton(
-                                        label = "Download Model",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            val name = modelUrl.trim().substringAfterLast('/').substringBefore('?')
-                                                .ifBlank { "model_${System.currentTimeMillis()}.gguf" }
-                                            val res = modelManager.downloadModel(modelUrl, name)
-                                            appendLog(res.message)
-                                            AgentStateBus.update(
-                                                status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
-                                                message = res.message
-                                            )
-                                            modelList = modelManager.listModels()
-                                        }
-                                    )
-                                    GlassButton(
-                                        label = "Import .gguf",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { importLauncher.launch(arrayOf("*/*")) }
-                                    )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassActionBtn("Download Model", Modifier.weight(1f)) {
+                                        val name = modelUrl.trim().substringAfterLast('/').substringBefore('?')
+                                            .ifBlank { "model_${System.currentTimeMillis()}.gguf" }
+                                        val res = modelManager.downloadModel(modelUrl, name)
+                                        appendLog(res.message)
+                                        AgentStateBus.update(status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR, message = res.message)
+                                        modelList = modelManager.listModels()
+                                    }
+                                    GlassActionBtn("Import .gguf", Modifier.weight(1f)) { importLauncher.launch(arrayOf("*/*")) }
                                 }
                                 modelList.forEach { file ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                                         val sizeMb = String.format(Locale.US, "%.1f", file.length() / 1024.0 / 1024.0)
                                         Text("${file.name} ($sizeMb MB)", color = TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                        TextButton(onClick = { copyToClipboard("model path", file.absolutePath) }) {
-                                            Text("Copy", color = AccentCyan, fontSize = 11.sp)
-                                        }
+                                        TextButton(onClick = { copyToClipboard("model path", file.absolutePath) }) { Text("Copy", color = AccentCyan, fontSize = 11.sp) }
                                         TextButton(onClick = {
                                             val res = modelManager.deleteModel(file)
                                             appendLog(res.message)
                                             modelList = modelManager.listModels()
-                                        }) {
-                                            Text("Del", color = AccentRed, fontSize = 11.sp)
-                                        }
+                                        }) { Text("Del", color = AccentRed, fontSize = 11.sp) }
                                     }
                                 }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
             }
         }
     }
 
+    /** Multi-layered Liquid Glass surface with moving specular sheen and refractive inner bevel. */
     @Composable
-    private fun GlassCard(
-        glowColor: Color = Color(0x28FFFFFF),
+    private fun LiquidGlassCard(
+        glowColor: Color = Color(0x40FFFFFF),
+        sheen: Float = 0.5f,
+        cornerRadius: Dp = 26.dp,
         content: @Composable ColumnScope.() -> Unit
     ) {
-        val shape = RoundedCornerShape(22.dp)
-        val borderBrush = Brush.linearGradient(
-            listOf(
-                Color(0x45FFFFFF),
-                Color(0x14FFFFFF),
-                glowColor.copy(alpha = 0.55f)
+        val shape = RoundedCornerShape(cornerRadius)
+        val glassSurface = Brush.linearGradient(
+            colors = listOf(
+                Color(0x28FFFFFF),
+                Color(0x9A0B1220),
+                Color(0xBA04070D),
+                glowColor.copy(alpha = 0.14f)
             )
         )
+        val rimBorder = Brush.linearGradient(
+            colors = listOf(
+                Color(0x7AFFFFFF),
+                Color(0x1EFFFFFF),
+                glowColor.copy(alpha = 0.55f),
+                Color(0x2AFFFFFF)
+            )
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(GlassFill)
-                .border(1.dp, borderBrush, shape)
+                .background(glassSurface)
+                .drawBehind {
+                    // Animated liquid light sheen sweeping across top edge
+                    val sx = size.width * (sheen * 1.4f - 0.2f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x22FFFFFF), Color.Transparent),
+                            center = Offset(sx, 0f),
+                            radius = size.width * 0.55f
+                        )
+                    )
+                    // Subtle inner refractive bevel stroke
+                    val inset = 2.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            listOf(Color(0x35FFFFFF), Color.Transparent)
+                        ),
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2, size.height - inset * 2),
+                        cornerRadius = CornerRadius(cornerRadius.toPx() - inset, cornerRadius.toPx() - inset),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                }
+                .border(1.dp, rimBorder, shape)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content
@@ -1174,33 +1296,47 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun StatusPill(label: String, color: Color) {
         Surface(
-            color = color.copy(alpha = 0.14f),
+            color = color.copy(alpha = 0.15f),
             shape = RoundedCornerShape(50),
-            modifier = Modifier.border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(50))
+            modifier = Modifier.border(1.dp, color.copy(alpha = 0.50f), RoundedCornerShape(50))
+        ) {
+            Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+        }
+    }
+
+    @Composable
+    private fun LiquidPillButton(label: String, accent: Color, active: Boolean, onClick: () -> Unit) {
+        Surface(
+            color = if (active) accent.copy(alpha = 0.26f) else Color(0x1EFFFFFF),
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(Color(0x70FFFFFF), accent.copy(alpha = if (active) 0.9f else 0.45f))),
+                    RoundedCornerShape(50)
+                )
+                .clickable(onClick = onClick)
         ) {
             Text(
                 text = label,
-                color = color,
+                color = if (active) accent else TextPrimary,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
             )
         }
     }
 
     @Composable
-    private fun GlassButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    private fun GlassActionBtn(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
         Surface(
-            color = GlassChipFill,
-            shape = RoundedCornerShape(14.dp),
+            color = Color(0x1FFFFFFF),
+            shape = RoundedCornerShape(16.dp),
             modifier = modifier
-                .border(1.dp, Color(0x2FFFFFFF), RoundedCornerShape(14.dp))
+                .border(1.dp, Brush.linearGradient(listOf(Color(0x55FFFFFF), Color(0x18FFFFFF))), RoundedCornerShape(16.dp))
                 .clickable(onClick = onClick)
         ) {
-            Box(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
                 Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
@@ -1209,19 +1345,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun QuickPill(label: String, onClick: () -> Unit) {
         Surface(
-            color = GlassChipFill,
+            color = Color(0x1FFFFFFF),
             shape = RoundedCornerShape(50),
             modifier = Modifier
-                .border(1.dp, Color(0x2FFFFFFF), RoundedCornerShape(50))
+                .border(1.dp, Brush.linearGradient(listOf(Color(0x50FFFFFF), Color(0x18FFFFFF))), RoundedCornerShape(50))
                 .clickable(onClick = onClick)
         ) {
-            Text(
-                text = label,
-                color = TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-            )
+            Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
         }
     }
 
@@ -1242,7 +1372,7 @@ class MainActivity : ComponentActivity() {
                 primary = AccentCyan,
                 secondary = AccentViolet,
                 background = AmoledBlack,
-                surface = GlassFill,
+                surface = Color(0xFF0A0F18),
                 onPrimary = Color.Black,
                 onSecondary = Color.White,
                 onBackground = TextPrimary,

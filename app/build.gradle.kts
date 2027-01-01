@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val envVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+val envVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.$envVersionCode"
+val keystorePath = System.getenv("KEYSTORE_PATH")
+
 android {
     namespace = "com.realm.galaxyagent"
     compileSdk = 35
@@ -12,8 +16,27 @@ android {
         applicationId = "com.realm.galaxyagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = envVersionCode
+        versionName = envVersionName
+    }
+
+    signingConfigs {
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("persistent") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfigs.findByName("persistent")?.let {
+                signingConfig = it
+            }
+        }
     }
 
     buildFeatures {

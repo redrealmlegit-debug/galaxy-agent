@@ -42,10 +42,13 @@ data class AgentBusState(
     val message: String = "Ready",
     val isRunning: Boolean = false,
     val isLiveActive: Boolean = false,
-    val isOverlayActive: Boolean = false
+    val isOverlayActive: Boolean = false,
+    val wakeStatus: String = "Wake word off",
+    val isWakeActive: Boolean = false,
+    val annotations: List<ScreenAnnotation> = emptyList()
 )
 
-/** Shared live state between MainActivity, AgentExecutor, and OverlayService. */
+/** Shared live state between MainActivity, AgentExecutor, WakeWordManager, and OverlayService. */
 object AgentStateBus {
     private val _state = MutableStateFlow(AgentBusState())
     val state: StateFlow<AgentBusState> = _state.asStateFlow()
@@ -57,7 +60,9 @@ object AgentStateBus {
         message: String? = null,
         isRunning: Boolean? = null,
         isLiveActive: Boolean? = null,
-        isOverlayActive: Boolean? = null
+        isOverlayActive: Boolean? = null,
+        wakeStatus: String? = null,
+        isWakeActive: Boolean? = null
     ) {
         val cur = _state.value
         _state.value = cur.copy(
@@ -65,8 +70,20 @@ object AgentStateBus {
             message = message ?: cur.message,
             isRunning = isRunning ?: cur.isRunning,
             isLiveActive = isLiveActive ?: cur.isLiveActive,
-            isOverlayActive = isOverlayActive ?: cur.isOverlayActive
+            isOverlayActive = isOverlayActive ?: cur.isOverlayActive,
+            wakeStatus = wakeStatus ?: cur.wakeStatus,
+            isWakeActive = isWakeActive ?: cur.isWakeActive
         )
+    }
+
+    fun setAnnotations(items: List<ScreenAnnotation>) {
+        _state.value = _state.value.copy(annotations = items)
+    }
+
+    fun clearAnnotations() {
+        if (_state.value.annotations.isNotEmpty()) {
+            _state.value = _state.value.copy(annotations = emptyList())
+        }
     }
 
     fun requestStop() {
@@ -259,6 +276,11 @@ class AgentExecutor(
                     onLog("Failed: $failMsg")
                     AgentStateBus.update(status = OverlayStatus.ERROR, message = failMsg, isRunning = false)
                     return ExecutionResult(false, failMsg)
+                }
+                if (kind == "ask_user" || kind == "ask") {
+                    val askRes = executeAction(parsed, onLog)
+                    AgentStateBus.update(status = OverlayStatus.WARNING, message = askRes.summary, isRunning = false)
+                    return askRes
                 }
 
                 AgentStateBus.update(
@@ -459,6 +481,81 @@ class AgentExecutor(
             "split_screen" -> runGlobalAction("Split Screen") { it.performToggleSplitScreen() }.also { onLog(it.summary) }
             "lock", "lock_screen" -> runGlobalAction("Lock Screen") { it.performLockScreen() }.also { onLog(it.summary) }
             "screenshot" -> runGlobalAction("Screenshot") { it.performTakeScreenshot() }.also { onLog(it.summary) }
+            "draw_box", "box", "highlight" -> {
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                val ann = ScreenAnnotation(
+                    kind = AnnotationKind.BOX,
+                    x1 = action.x,
+                    y1 = action.y,
+                    x2 = if (action.x2 > 0f) action.x2 else action.x + 220f,
+                    y2 = if (action.y2 > 0f) action.y2 else action.y + 110f,
+                    label = label,
+                    colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                    normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
+                )
+                AgentStateBus.setAnnotations(listOf(ann))
+                val msg = "Highlighted box on screen${if (label.isNotBlank()) ": $label" else ""}"
+                onLog(msg)
+                ExecutionResult(true, msg)
+            }
+            "draw_arrow", "arrow", "point" -> {
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                val ann = ScreenAnnotation(
+                    kind = AnnotationKind.ARROW,
+                    x1 = action.x,
+                    y1 = action.y,
+                    x2 = action.x2,
+                    y2 = action.y2,
+                    label = label,
+                    colorHex = android.graphics.Color.parseColor("#FFAB40"),
+                    normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
+                )
+                AgentStateBus.setAnnotations(listOf(ann))
+                val msg = "Drew arrow on screen${if (label.isNotBlank()) ": $label" else ""}"
+                onLog(msg)
+                ExecutionResult(true, msg)
+            }
+            "circle" -> {
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                val ann = ScreenAnnotation(
+                    kind = AnnotationKind.CIRCLE,
+                    x1 = action.x,
+                    y1 = action.y,
+                    x2 = if (action.x2 > 0f) action.x2 else 75f,
+                    label = label,
+                    colorHex = android.graphics.Color.parseColor("#7C4DFF"),
+                    normalized = action.x <= 1000f && action.y <= 1000f
+                )
+                AgentStateBus.setAnnotations(listOf(ann))
+                ExecutionResult(true, "Circled element on screen")
+            }
+            "ask_user", "ask" -> {
+                val question = action.text.ifBlank { action.reason.ifBlank { "Need your confirmation on screen" } }
+                if (action.x > 0f || action.y > 0f) {
+                    val hasEnd = action.x2 > 0f && action.y2 > 0f
+                    AgentStateBus.setAnnotations(
+                        listOf(
+                            ScreenAnnotation(
+                                kind = if (hasEnd) AnnotationKind.BOX else AnnotationKind.CIRCLE,
+                                x1 = action.x,
+                                y1 = action.y,
+                                x2 = if (hasEnd) action.x2 else 85f,
+                                y2 = if (hasEnd) action.y2 else 0f,
+                                label = question,
+                                colorHex = android.graphics.Color.parseColor("#FFD740"),
+                                normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
+                            )
+                        )
+                    )
+                }
+                AgentStateBus.update(status = OverlayStatus.WARNING, message = "Question: $question")
+                onLog("Ask user: $question")
+                ExecutionResult(true, "Asked user: $question")
+            }
+            "clear_marks", "clear_overlay" -> {
+                AgentStateBus.clearAnnotations()
+                ExecutionResult(true, "Cleared screen drawings")
+            }
             "done" -> {
                 val msg = action.text.ifBlank { "Done" }
                 onLog("Done: $msg")
