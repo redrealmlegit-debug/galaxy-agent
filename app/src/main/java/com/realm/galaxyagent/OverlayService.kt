@@ -155,12 +155,13 @@ class OverlayService : Service() {
                 } else {
                     AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Heard: \"$spoken\"")
                     serviceScope.launch {
+                        val mode = llmClient.getSavedMode()
                         executor.runCommand(
                             rawCommand = spoken,
-                            mode = llmClient.getSavedMode(),
-                            apiKey = llmClient.getSavedGeminiKey(),
-                            localEndpoint = llmClient.getSavedLocalEndpoint(),
-                            geminiModel = llmClient.getSavedGeminiModel(),
+                            mode = mode,
+                            apiKey = llmClient.getApiKey(mode),
+                            endpoint = llmClient.getEndpoint(mode),
+                            model = llmClient.getModel(mode),
                             useVision = llmClient.getSavedUseVision(),
                             onLog = { Log.i(TAG, it) }
                         )
@@ -250,8 +251,8 @@ class OverlayService : Service() {
             val screenText = if (svc != null) {
                 withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 5000) }
             } else ""
-            val screenshot = if (svc != null && llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
-                withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
+            val screenshot = if (svc != null && llmClient.getSavedUseVision() && llmClient.getSavedMode().supportsVision) {
+                withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 720, quality = 60) }
             } else null
 
             val res = llmClient.askLiveConversation(
@@ -361,6 +362,11 @@ class OverlayService : Service() {
                 }
                 statusView?.text = st.message.take(105)
                 statusView?.setTextColor(accent)
+                if (llmClient.getSavedShowActionPill() && (st.isRunning || st.message.startsWith("Fill:") || st.status == OverlayStatus.WARNING)) {
+                    statusView?.visibility = View.VISIBLE
+                } else if (!expanded) {
+                    statusView?.visibility = View.GONE
+                }
                 liveButton?.text = if (st.isLiveActive) "Stop Live" else "Live"
                 wakeButton?.text = if (st.isWakeActive) "Mic ON" else "Wake"
 
@@ -418,8 +424,8 @@ class OverlayService : Service() {
                         continue
                     }
                     lastScreenHash = hash
-                    val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
-                        withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
+                    val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode().supportsVision) {
+                        withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 720, quality = 60) }
                     } else null
                     val res = llmClient.askLiveGuidance(goal, screenText, screenshot)
                     if (res.success) {
@@ -430,15 +436,15 @@ class OverlayService : Service() {
                 }
 
                 val screenText = withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 6500) }
-                val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
-                    withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
+                val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode().supportsVision) {
+                    withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 840, quality = 65) }
                 } else null
                 step++
-                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Live Step $step: thinking...")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Live Step $step/60: thinking...")
                 val res = llmClient.askNextStep(
                     goal = goal,
                     stepNumber = step,
-                    maxSteps = 30,
+                    maxSteps = 60,
                     history = history,
                     screenContext = screenText,
                     screenshotBase64 = screenshot
@@ -822,7 +828,7 @@ class OverlayService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("GalaxyAgent")
+            .setContentTitle("Galaxy Agent")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(openPending)

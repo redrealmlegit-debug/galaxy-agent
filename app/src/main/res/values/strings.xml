@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">GalaxyAgent</string>
-    <string name="accessibility_service_description">GalaxyAgent screen automation, multi-step control, and continuous live assistance</string>
-    <string name="tile_label">GalaxyAgent</string>
+    <string name="app_name">Galaxy Agent</string>
+    <string name="accessibility_service_description">Galaxy Agent screen automation, multi-step control, and continuous live assistance</string>
+    <string name="tile_label">Galaxy Agent</string>
 </resources>

@@ -23,13 +23,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +48,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -106,6 +112,8 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class AppTab { HOME, SETTINGS }
 
 class MainActivity : ComponentActivity() {
 
@@ -199,24 +207,36 @@ class MainActivity : ComponentActivity() {
         val modelManager = remember { ModelManager(context.applicationContext) }
         val appUpdater = remember { AppUpdater(context.applicationContext, prefs) }
 
+        var activeTab by remember { mutableStateOf(AppTab.HOME) }
         val recommendedLightweight = remember { isLightweightGlassRecommended(context) }
         var lightweightGlass by remember {
             mutableStateOf(prefs.getBoolean(PREF_LIGHTWEIGHT_GLASS, recommendedLightweight))
         }
 
-        var commandInput by remember { mutableStateOf("") }
+        // Per-provider persistent state
         var llmMode by remember { mutableStateOf(llmClient.getSavedMode()) }
-        var apiKey by remember { mutableStateOf(llmClient.getSavedGeminiKey()) }
-        var showApiKey by remember { mutableStateOf(false) }
-        var geminiModel by remember { mutableStateOf(llmClient.getSavedGeminiModel()) }
-        var localEndpoint by remember { mutableStateOf(llmClient.getSavedLocalEndpoint()) }
+        var geminiKey by remember { mutableStateOf(llmClient.getApiKey(LlmMode.GEMINI)) }
+        var geminiModel by remember { mutableStateOf(llmClient.getModel(LlmMode.GEMINI)) }
+        var openaiKey by remember { mutableStateOf(llmClient.getApiKey(LlmMode.OPENAI)) }
+        var openaiModel by remember { mutableStateOf(llmClient.getModel(LlmMode.OPENAI)) }
+        var claudeKey by remember { mutableStateOf(llmClient.getApiKey(LlmMode.CLAUDE)) }
+        var claudeModel by remember { mutableStateOf(llmClient.getModel(LlmMode.CLAUDE)) }
+        var ollamaEndpoint by remember { mutableStateOf(llmClient.getEndpoint(LlmMode.OLLAMA)) }
+        var ollamaModel by remember { mutableStateOf(llmClient.getModel(LlmMode.OLLAMA)) }
+        var ollamaKey by remember { mutableStateOf(llmClient.getApiKey(LlmMode.OLLAMA)) }
+        var openrouterKey by remember { mutableStateOf(llmClient.getApiKey(LlmMode.OPENROUTER)) }
+        var openrouterModel by remember { mutableStateOf(llmClient.getModel(LlmMode.OPENROUTER)) }
+        var localEndpoint by remember { mutableStateOf(llmClient.getEndpoint(LlmMode.LOCAL)) }
         var modelUrl by remember { mutableStateOf(prefs.getString(LlmClient.PREF_MODEL_URL, "") ?: "") }
+        var showSecret by remember { mutableStateOf(false) }
+
         var useVision by remember { mutableStateOf(llmClient.getSavedUseVision()) }
+        var showActionPill by remember { mutableStateOf(llmClient.getSavedShowActionPill()) }
         var liveIntervalSec by remember { mutableIntStateOf(llmClient.getSavedLiveIntervalSec()) }
         var liveAutoAct by remember { mutableStateOf(llmClient.getSavedLiveAutoAct()) }
         var liveGoal by remember { mutableStateOf(llmClient.getSavedLiveGoal()) }
         var modelList by remember { mutableStateOf<List<File>>(modelManager.listModels()) }
-        var settingsExpanded by remember { mutableStateOf(false) }
+        var commandInput by remember { mutableStateOf("") }
         var isTestingConnection by remember { mutableStateOf(false) }
 
         // Updater state
@@ -229,6 +249,7 @@ class MainActivity : ComponentActivity() {
         }
         var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
         var needsInstallPerm by remember { mutableStateOf(false) }
+        var signatureMismatchFile by remember { mutableStateOf<File?>(null) }
 
         val logs = remember { mutableStateListOf<String>() }
         val listState = rememberLazyListState()
@@ -263,7 +284,7 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 pendingLiveStartAfterMic = false
-                Toast.makeText(context, "Mic permission needed for continuous voice", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Mic permission needed for voice mode", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -285,29 +306,55 @@ class MainActivity : ComponentActivity() {
             if (logs.size > 240) logs.removeAt(0)
         }
 
+        fun currentKey(mode: LlmMode): String = when (mode) {
+            LlmMode.GEMINI -> llmClient.cleanApiKey(geminiKey)
+            LlmMode.OPENAI -> llmClient.cleanApiKey(openaiKey)
+            LlmMode.CLAUDE -> llmClient.cleanApiKey(claudeKey)
+            LlmMode.OLLAMA -> llmClient.cleanApiKey(ollamaKey)
+            LlmMode.OPENROUTER -> llmClient.cleanApiKey(openrouterKey)
+            LlmMode.LOCAL -> ""
+        }
+
+        fun currentModel(mode: LlmMode): String = when (mode) {
+            LlmMode.GEMINI -> geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL }
+            LlmMode.OPENAI -> openaiModel.trim().ifEmpty { LlmClient.DEFAULT_OPENAI_MODEL }
+            LlmMode.CLAUDE -> claudeModel.trim().ifEmpty { LlmClient.DEFAULT_CLAUDE_MODEL }
+            LlmMode.OLLAMA -> ollamaModel.trim().ifEmpty { LlmClient.DEFAULT_OLLAMA_MODEL }
+            LlmMode.OPENROUTER -> openrouterModel.trim().ifEmpty { LlmClient.DEFAULT_OPENROUTER_MODEL }
+            LlmMode.LOCAL -> "local"
+        }
+
+        fun currentEndpoint(mode: LlmMode): String = when (mode) {
+            LlmMode.OLLAMA -> ollamaEndpoint.trim().ifEmpty { LlmClient.DEFAULT_OLLAMA_ENDPOINT }
+            LlmMode.LOCAL -> localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT }
+            else -> llmClient.getEndpoint(mode)
+        }
+
         fun saveSettings(showFeedback: Boolean = false) {
-            val cleanedKey = llmClient.cleanApiKey(apiKey)
-            val cleanedModel = geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL }
-            val cleanedEndpoint = localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT }
-            val cleanedModelUrl = modelUrl.trim()
-            apiKey = cleanedKey
-            geminiModel = cleanedModel
-            localEndpoint = cleanedEndpoint
-            modelUrl = cleanedModelUrl
             prefs.edit()
                 .putString(LlmClient.PREF_MODE, llmMode.name)
-                .putString(LlmClient.PREF_GEMINI_KEY, cleanedKey)
-                .putString(LlmClient.PREF_GEMINI_MODEL, cleanedModel)
-                .putString(LlmClient.PREF_LOCAL_ENDPOINT, cleanedEndpoint)
-                .putString(LlmClient.PREF_MODEL_URL, cleanedModelUrl)
+                .putString(LlmClient.PREF_GEMINI_KEY, llmClient.cleanApiKey(geminiKey))
+                .putString(LlmClient.PREF_GEMINI_MODEL, geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL })
+                .putString(LlmClient.PREF_OPENAI_KEY, llmClient.cleanApiKey(openaiKey))
+                .putString(LlmClient.PREF_OPENAI_MODEL, openaiModel.trim().ifEmpty { LlmClient.DEFAULT_OPENAI_MODEL })
+                .putString(LlmClient.PREF_CLAUDE_KEY, llmClient.cleanApiKey(claudeKey))
+                .putString(LlmClient.PREF_CLAUDE_MODEL, claudeModel.trim().ifEmpty { LlmClient.DEFAULT_CLAUDE_MODEL })
+                .putString(LlmClient.PREF_OLLAMA_ENDPOINT, ollamaEndpoint.trim().ifEmpty { LlmClient.DEFAULT_OLLAMA_ENDPOINT })
+                .putString(LlmClient.PREF_OLLAMA_MODEL, ollamaModel.trim().ifEmpty { LlmClient.DEFAULT_OLLAMA_MODEL })
+                .putString(LlmClient.PREF_OLLAMA_KEY, llmClient.cleanApiKey(ollamaKey))
+                .putString(LlmClient.PREF_OPENROUTER_KEY, llmClient.cleanApiKey(openrouterKey))
+                .putString(LlmClient.PREF_OPENROUTER_MODEL, openrouterModel.trim().ifEmpty { LlmClient.DEFAULT_OPENROUTER_MODEL })
+                .putString(LlmClient.PREF_LOCAL_ENDPOINT, localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT })
+                .putString(LlmClient.PREF_MODEL_URL, modelUrl.trim())
                 .putBoolean(LlmClient.PREF_USE_VISION, useVision)
+                .putBoolean(LlmClient.PREF_SHOW_ACTION_PILL, showActionPill)
                 .putInt(LlmClient.PREF_LIVE_INTERVAL_SEC, liveIntervalSec)
                 .putBoolean(LlmClient.PREF_LIVE_AUTO_ACT, liveAutoAct)
                 .putString(LlmClient.PREF_LIVE_GOAL, liveGoal.trim())
                 .putBoolean(PREF_LIGHTWEIGHT_GLASS, lightweightGlass)
                 .apply()
             if (showFeedback) {
-                appendLog("Saved settings (mode=${llmMode.name}, vision=$useVision)")
+                appendLog("Saved settings (provider=${llmMode.displayName}, model=${currentModel(llmMode)})")
                 Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
             }
         }
@@ -316,6 +363,7 @@ class MainActivity : ComponentActivity() {
             if (downloadingUpdate) return
             downloadingUpdate = true
             needsInstallPerm = false
+            signatureMismatchFile = null
             updateProgress = 0f
             updateStatus = "Preparing ${info.tagName}..."
             scope.launch {
@@ -327,6 +375,7 @@ class MainActivity : ComponentActivity() {
                 }
                 downloadingUpdate = false
                 needsInstallPerm = res.needsPermission
+                signatureMismatchFile = if (res.signatureMismatch) res.downloadedApk else null
                 updateStatus = res.message
                 appendLog(res.message)
                 if (res.needsPermission) appUpdater.openInstallPermission()
@@ -355,14 +404,18 @@ class MainActivity : ComponentActivity() {
                 return
             }
             saveSettings(showFeedback = false)
+            if (showActionPill && overlayAllowed && !busState.isOverlayActive) {
+                ensureNotifPermission()
+                OverlayService.startOverlay(context)
+            }
             scope.launch {
                 try {
                     val result = executor.runCommand(
                         rawCommand = cmd,
                         mode = llmMode,
-                        apiKey = apiKey,
-                        localEndpoint = localEndpoint,
-                        geminiModel = geminiModel,
+                        apiKey = currentKey(llmMode),
+                        endpoint = currentEndpoint(llmMode),
+                        model = currentModel(llmMode),
                         useVision = useVision,
                         onLog = { line ->
                             scope.launch(Dispatchers.Main) { appendLog(line) }
@@ -393,10 +446,10 @@ class MainActivity : ComponentActivity() {
         }
 
         fun openOverlayPermission() {
-            try {
+            runCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            } catch (e: Exception) {
-                appendLog("Overlay settings error: ${e.message}")
+            }.onFailure {
+                appendLog("Overlay settings error: ${it.message}")
             }
         }
 
@@ -429,13 +482,13 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(incomingCommand) {
             if (!incomingCommand.isNullOrBlank()) {
+                activeTab = AppTab.HOME
                 commandInput = incomingCommand
                 onConsumeIncoming()
                 executeCommand(incomingCommand)
             }
         }
 
-        // GPU-composited breathing orb scale & slow ambient backdrop drift.
         val infiniteTransition = rememberInfiniteTransition(label = "ambient")
         val orbScale by infiniteTransition.animateFloat(
             initialValue = 0.94f,
@@ -484,760 +537,592 @@ class MainActivity : ComponentActivity() {
         Box(modifier = Modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
             FrostedBackdrop(driftPhase = driftPhase, lightweight = lightweightGlass)
 
-            Scaffold(containerColor = Color.Transparent) { innerPadding ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Header with GPU-scaled pulsing orb & overlay bubble toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            Scaffold(
+                containerColor = Color.Transparent,
+                bottomBar = {
+                    // Floating translucent Home / Settings bottom dock
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            val activeAnim = busState.isLiveActive || busState.isRunning || busState.isWakeActive
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .graphicsLayer {
-                                        val s = if (activeAnim && !lightweightGlass) orbScale else 1f
-                                        scaleX = s
-                                        scaleY = s
-                                    }
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(
-                                                orbColor.copy(alpha = 0.72f),
-                                                Color(0xAA0A1020)
-                                            )
-                                        )
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0x30FFFFFF), Color(0xCC0A101C))
                                     )
-                                    .border(1.dp, Brush.verticalGradient(listOf(Color(0xB0FFFFFF), orbColor.copy(alpha = 0.4f))), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("GA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                            Column {
-                                Text("GalaxyAgent", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = when {
-                                        busState.isLiveActive -> "Live Voice & Vision Active"
-                                        busState.isWakeActive -> "Listening: \"Hey Galaxy\""
-                                        busState.isRunning -> "Executing Multi-Step Task..."
-                                        accConnected -> "Ready • Full Control Active"
-                                        else -> "Enable Accessibility"
-                                    },
-                                    color = orbColor,
-                                    fontSize = 11.sp
                                 )
-                            }
-                        }
-
-                        FrostedPill(
-                            label = when {
-                                !overlayAllowed -> "Grant Overlay"
-                                busState.isOverlayActive -> "Bubble ON"
-                                else -> "Bubble"
-                            },
-                            accent = if (busState.isOverlayActive) FrostedTokens.CyanAccent else Color(0x88FFFFFF),
-                            active = busState.isOverlayActive,
-                            onClick = {
-                                ensureNotifPermission()
-                                if (!overlayAllowed) openOverlayPermission()
-                                else if (busState.isOverlayActive) OverlayService.stopAll(context)
-                                else OverlayService.startOverlay(context)
-                            }
-                        )
-                    }
-
-                    // Wake Word Card
-                    FrostedSurfaceCard(
-                        accentColor = if (busState.isWakeActive) FrostedTokens.MintAccent else FrostedTokens.CyanAccent,
-                        lightweight = lightweightGlass,
-                        revealIndex = 0
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Wake Word: \"Hey Galaxy\"", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(busState.wakeStatus, color = if (busState.isWakeActive) FrostedTokens.MintAccent else FrostedTokens.TextMuted, fontSize = 11.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FrostedPill(
-                                    label = "Mic",
-                                    accent = FrostedTokens.CyanAccent,
-                                    onClick = {
-                                        ensureNotifPermission()
-                                        if (!hasMicPermission()) {
-                                            pendingLiveStartAfterMic = false
-                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        } else {
-                                            OverlayService.triggerVoiceOnce(context)
-                                        }
-                                    }
+                                .border(
+                                    1.dp,
+                                    Brush.verticalGradient(listOf(Color(0x75FFFFFF), Color(0x20FFFFFF))),
+                                    RoundedCornerShape(50)
                                 )
-                                FrostedPill(
-                                    label = if (busState.isWakeActive) "Wake ON" else "Start Wake",
-                                    accent = if (busState.isWakeActive) FrostedTokens.GreenAccent else FrostedTokens.MintAccent,
-                                    active = busState.isWakeActive,
-                                    onClick = {
-                                        ensureNotifPermission()
-                                        if (busState.isWakeActive) {
-                                            OverlayService.stopWakeWord(context)
-                                        } else if (!hasMicPermission()) {
-                                            pendingLiveStartAfterMic = false
-                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        } else {
-                                            OverlayService.startWakeWord(context)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // Permissions & Visual Status Card
-                    FrostedSurfaceCard(
-                        accentColor = if (accConnected) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent,
-                        lightweight = lightweightGlass,
-                        revealIndex = 1
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FrostedStatusChip(
-                                label = when {
-                                    accConnected -> "Accessibility: ON"
-                                    accEnabledInSettings -> "Accessibility: Unbound"
-                                    else -> "Accessibility: OFF"
-                                },
-                                color = when {
-                                    accConnected -> FrostedTokens.GreenAccent
-                                    accEnabledInSettings -> FrostedTokens.AmberAccent
-                                    else -> FrostedTokens.RedAccent
-                                }
+                            DockTabItem(
+                                label = "Home",
+                                selected = activeTab == AppTab.HOME,
+                                accent = FrostedTokens.CyanAccent,
+                                onClick = { activeTab = AppTab.HOME }
                             )
-                            FrostedStatusChip(if (overlayAllowed) "Overlay: ON" else "Overlay: OFF", if (overlayAllowed) FrostedTokens.CyanAccent else FrostedTokens.AmberAccent)
-                            FrostedStatusChip(if (batteryUnrestricted) "Battery: OK" else "Battery: Restricted", if (batteryUnrestricted) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent)
+                            DockTabItem(
+                                label = if (availableUpdate != null) "Settings •" else "Settings",
+                                selected = activeTab == AppTab.SETTINGS,
+                                accent = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.VioletAccent,
+                                onClick = { activeTab = AppTab.SETTINGS }
+                            )
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FrostedButton("Accessibility", Modifier.weight(1f)) {
-                                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                                    .onFailure { appendLog("Accessibility error: ${it.message}") }
-                            }
-                            FrostedButton("Draw Over Apps", Modifier.weight(1f)) { openOverlayPermission() }
-                            FrostedButton(if (batteryUnrestricted) "Battery" else "Unrestrict", Modifier.weight(1f)) {
-                                try {
-                                    val intent = if (!batteryUnrestricted) {
-                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                            data = Uri.parse("package:$packageName")
+                    }
+                }
+            ) { innerPadding ->
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        fadeIn(animationSpec = spring(stiffness = 420f)) togetherWith
+                            fadeOut(animationSpec = spring(stiffness = 420f))
+                    },
+                    label = "tabSwitch"
+                ) { tab ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Shared Top Header
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val activeAnim = busState.isLiveActive || busState.isRunning || busState.isWakeActive
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .graphicsLayer {
+                                            val s = if (activeAnim && !lightweightGlass) orbScale else 1f
+                                            scaleX = s
+                                            scaleY = s
                                         }
-                                    } else {
-                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    }
-                                    startActivity(intent)
-                                } catch (_: Exception) {
-                                    runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Command Runner Card
-                    FrostedSurfaceCard(
-                        accentColor = if (busState.isRunning) FrostedTokens.VioletAccent else FrostedTokens.CyanAccent,
-                        lightweight = lightweightGlass,
-                        revealIndex = 2
-                    ) {
-                        val backendLabel = when (llmMode) {
-                            LlmMode.LOCAL -> "Local • $localEndpoint (max 30 steps)"
-                            LlmMode.GEMINI -> "Gemini • $geminiModel${if (useVision) " + Vision" else ""} (max 30 steps)"
-                        }
-                        Text(backendLabel, color = FrostedTokens.TextMuted, fontSize = 11.sp)
-
-                        OutlinedTextField(
-                            value = commandInput,
-                            onValueChange = { commandInput = it },
-                            label = { Text("Task or Multi-Step Command") },
-                            placeholder = { Text("e.g. open Gallery, make PDF of top 4 photos in reverse order, share on WhatsApp") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                            maxLines = 4,
-                            enabled = !busState.isRunning,
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                modifier = Modifier.weight(1f).height(46.dp),
-                                enabled = !busState.isRunning,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = FrostedTokens.CyanAccent,
-                                    contentColor = Color.Black,
-                                    disabledContainerColor = Color(0x3300E5FF)
-                                ),
-                                onClick = { executeCommand(commandInput) }
-                            ) {
-                                if (busState.isRunning) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Running...", color = Color.White, fontWeight = FontWeight.Bold)
-                                } else {
-                                    Text("Run Test", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (busState.isRunning) {
-                                Button(
-                                    modifier = Modifier.height(46.dp),
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.RedAccent, contentColor = Color.White),
-                                    onClick = { AgentStateBus.requestStop() }
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(orbColor.copy(alpha = 0.85f), Color(0xCC0A1020), FrostedTokens.VioletAccent.copy(alpha = 0.45f))
+                                            )
+                                        )
+                                        .border(1.dp, Brush.verticalGradient(listOf(Color(0xC0FFFFFF), orbColor.copy(alpha = 0.4f))), CircleShape),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Stop", fontWeight = FontWeight.Bold)
+                                    Text("✦", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                                 }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            FrostedPill("YouTube") {
-                                commandInput = "open YouTube"
-                                executeCommand("open YouTube")
-                            }
-                            FrostedPill("Hotspot ON") {
-                                commandInput = "turn on mobile hotspot"
-                                executeCommand("turn on mobile hotspot")
-                            }
-                            FrostedPill("Hotspot OFF") {
-                                commandInput = "turn off mobile hotspot"
-                                executeCommand("turn off mobile hotspot")
-                            }
-                            FrostedPill("Flash") { executeCommand("toggle flashlight") }
-                            FrostedPill("Gallery PDF") {
-                                commandInput = "Open Samsung Gallery, go to Camera, select the top 4 photos in reverse order using long press on the 4th then tapping 3rd 2nd 1st, create a PDF, open the three-dot More menu to Share, and send it to realm airtel on WhatsApp"
-                            }
-                            FrostedPill("WA Demo") { commandInput = "open WhatsApp and send hello to Mom" }
-                            FrostedPill("Demo Arrow") {
-                                ensureNotifPermission()
-                                if (!overlayAllowed) openOverlayPermission()
-                                else {
-                                    OverlayService.startOverlay(context)
-                                    AgentStateBus.setAnnotations(
-                                        listOf(
-                                            ScreenAnnotation(
-                                                kind = AnnotationKind.ARROW,
-                                                x1 = 220f,
-                                                y1 = 320f,
-                                                x2 = 760f,
-                                                y2 = 470f,
-                                                label = "Tap here to continue?",
-                                                colorHex = AndroidColor.parseColor("#FFAB40"),
-                                                normalized = true
-                                            )
-                                        )
+                                Column {
+                                    Text("Galaxy Agent", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = when {
+                                            busState.isLiveActive -> "Live Voice & Vision"
+                                            busState.isWakeActive -> "Listening: \"Hey Galaxy\""
+                                            busState.isRunning -> "Executing Task (max 60 steps)"
+                                            accConnected -> "${llmMode.displayName} • Ready"
+                                            else -> "Setup in Settings"
+                                        },
+                                        color = orbColor,
+                                        fontSize = 11.sp
                                     )
                                 }
                             }
-                            FrostedPill("Demo Box") {
-                                ensureNotifPermission()
-                                if (!overlayAllowed) openOverlayPermission()
-                                else {
-                                    OverlayService.startOverlay(context)
-                                    AgentStateBus.setAnnotations(
-                                        listOf(
-                                            ScreenAnnotation(
-                                                kind = AnnotationKind.BOX,
-                                                x1 = 120f,
-                                                y1 = 360f,
-                                                x2 = 880f,
-                                                y2 = 520f,
-                                                label = "Need confirmation",
-                                                colorHex = AndroidColor.parseColor("#00E5FF"),
-                                                normalized = true
-                                            )
-                                        )
-                                    )
-                                }
-                            }
-                            FrostedPill("Clear Marks") { AgentStateBus.clearAnnotations() }
-                            FrostedPill("Lock") { executeQuickAction("lock_screen", "Lock Screen") }
-                            FrostedPill("Home") { executeQuickAction("home", "Home") }
-                            FrostedPill("Back") { executeQuickAction("back", "Back") }
-                            FrostedPill("Recents") { executeQuickAction("recents", "Recents") }
-                            FrostedPill("Notif") { executeQuickAction("notifications", "Notifications") }
-                            FrostedPill("QS") { executeQuickAction("quick_settings", "Quick Settings") }
-                            FrostedPill("Shot") { executeQuickAction("screenshot", "Screenshot") }
-                        }
-
-                        Surface(
-                            color = statusColor.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (busState.isRunning || busState.isLiveActive) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = statusColor)
-                                }
-                                Text(busState.message, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-
-                    // Continuous Live Voice & Screen Assist Card
-                    FrostedSurfaceCard(
-                        accentColor = if (busState.isLiveActive) FrostedTokens.CyanAccent else FrostedTokens.VioletAccent,
-                        lightweight = lightweightGlass,
-                        revealIndex = 3
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Live Voice & Screen Assist", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Keeps mic listening continuously, reads screen & answers aloud", color = FrostedTokens.TextMuted, fontSize = 11.sp)
-                            }
-                            Button(
-                                shape = RoundedCornerShape(50),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (busState.isLiveActive) FrostedTokens.RedAccent else FrostedTokens.VioletAccent,
-                                    contentColor = Color.White
-                                ),
+                            FrostedPill(
+                                label = when {
+                                    !overlayAllowed -> "Overlay"
+                                    busState.isOverlayActive -> "Pill ON"
+                                    else -> "Pill"
+                                },
+                                accent = if (busState.isOverlayActive) FrostedTokens.CyanAccent else Color(0x88FFFFFF),
+                                active = busState.isOverlayActive,
                                 onClick = {
                                     ensureNotifPermission()
-                                    saveSettings(showFeedback = false)
-                                    if (busState.isLiveActive) {
-                                        OverlayService.stopLiveAssist(context)
-                                        appendLog("Stopped Live Voice & Screen Assist")
-                                    } else if (!hasMicPermission()) {
-                                        pendingLiveStartAfterMic = true
-                                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    if (!overlayAllowed) openOverlayPermission()
+                                    else if (busState.isOverlayActive) OverlayService.stopAll(context)
+                                    else OverlayService.startOverlay(context)
+                                }
+                            )
+                        }
+
+                        if (tab == AppTab.HOME) {
+                            // ===== HOME SECTION =====
+                            // Compact readiness pills
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FrostedStatusChip(
+                                    label = if (accConnected) "Accessibility ON" else if (accEnabledInSettings) "Unbound" else "Accessibility OFF",
+                                    color = if (accConnected) FrostedTokens.GreenAccent else if (accEnabledInSettings) FrostedTokens.AmberAccent else FrostedTokens.RedAccent
+                                )
+                                FrostedStatusChip(if (overlayAllowed) "Overlay ON" else "Overlay OFF", if (overlayAllowed) FrostedTokens.CyanAccent else FrostedTokens.AmberAccent)
+                                FrostedStatusChip("${llmMode.displayName}${if (llmMode.supportsVision && useVision) " Vision" else ""}", FrostedTokens.VioletAccent)
+                                FrostedStatusChip("v${appUpdater.installedVersionName()}", FrostedTokens.MintAccent)
+                            }
+
+                            // Hero Command Runner
+                            FrostedSurfaceCard(
+                                accentColor = if (busState.isRunning) FrostedTokens.VioletAccent else FrostedTokens.CyanAccent,
+                                lightweight = lightweightGlass,
+                                revealIndex = 0
+                            ) {
+                                OutlinedTextField(
+                                    value = commandInput,
+                                    onValueChange = { commandInput = it },
+                                    label = { Text("Tell Galaxy Agent what to do") },
+                                    placeholder = { Text("e.g. play music, download video in VidMate, send WhatsApp...") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                    maxLines = 4,
+                                    enabled = !busState.isRunning,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                        enabled = !busState.isRunning,
+                                        shape = RoundedCornerShape(18.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black, disabledContainerColor = Color(0x3300E5FF)),
+                                        onClick = { executeCommand(commandInput) }
+                                    ) {
+                                        if (busState.isRunning) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Running...", color = Color.White, fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Text("Run Test", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    if (busState.isRunning) {
+                                        Button(
+                                            modifier = Modifier.height(48.dp),
+                                            shape = RoundedCornerShape(18.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.RedAccent, contentColor = Color.White),
+                                            onClick = { AgentStateBus.requestStop() }
+                                        ) { Text("Stop", fontWeight = FontWeight.Bold) }
                                     } else {
-                                        OverlayService.startLiveAssist(context)
-                                        appendLog("Started Live Voice & Screen Assist (${liveIntervalSec}s, vision=$useVision, autoAct=$liveAutoAct)")
-                                    }
-                                }
-                            ) {
-                                Text(if (busState.isLiveActive) "Stop Live" else "Start Live", fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = liveGoal,
-                            onValueChange = {
-                                liveGoal = it
-                                prefs.edit().putString(LlmClient.PREF_LIVE_GOAL, it.trim()).apply()
-                            },
-                            label = { Text("Live Goal (optional)") },
-                            placeholder = { Text("Guide me or answer questions about my screen") },
-                            singleLine = true,
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Send Screenshots (Vision)", color = FrostedTokens.TextHigh, fontSize = 12.sp)
-                            Switch(
-                                checked = useVision,
-                                onCheckedChange = {
-                                    useVision = it
-                                    prefs.edit().putBoolean(LlmClient.PREF_USE_VISION, it).apply()
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.CyanAccent, checkedTrackColor = FrostedTokens.CyanAccent.copy(alpha = 0.35f))
-                            )
-                        }
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Auto-Act on Live Screen", color = FrostedTokens.TextHigh, fontSize = 12.sp)
-                            Switch(
-                                checked = liveAutoAct,
-                                onCheckedChange = {
-                                    liveAutoAct = it
-                                    prefs.edit().putBoolean(LlmClient.PREF_LIVE_AUTO_ACT, it).apply()
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.VioletAccent, checkedTrackColor = FrostedTokens.VioletAccent.copy(alpha = 0.35f))
-                            )
-                        }
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Interval:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
-                            listOf(2, 4, 6, 10).forEach { sec ->
-                                FilterChip(
-                                    selected = liveIntervalSec == sec,
-                                    onClick = {
-                                        liveIntervalSec = sec
-                                        prefs.edit().putInt(LlmClient.PREF_LIVE_INTERVAL_SEC, sec).apply()
-                                    },
-                                    label = { Text("${sec}s", fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f),
-                                        selectedLabelColor = FrostedTokens.CyanAccent,
-                                        labelColor = FrostedTokens.TextMuted
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    // App Updates Card
-                    FrostedSurfaceCard(
-                        accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent,
-                        lightweight = lightweightGlass,
-                        revealIndex = 4
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("App Updates (GitHub)", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text(updateStatus, color = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.TextMuted, fontSize = 11.sp)
-                            }
-                            if (!canInstallApk) {
-                                TextButton(onClick = { appUpdater.openInstallPermission() }) {
-                                    Text("Allow Install", color = FrostedTokens.AmberAccent, fontSize = 11.sp)
-                                }
-                            }
-                        }
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto Update", color = FrostedTokens.TextHigh, fontSize = 12.sp)
-                                Text("Checks & downloads latest release on launch", color = FrostedTokens.TextMuted, fontSize = 10.sp)
-                            }
-                            Switch(
-                                checked = autoUpdate,
-                                onCheckedChange = {
-                                    autoUpdate = it
-                                    appUpdater.setAutoUpdateEnabled(it)
-                                    appendLog("Auto Update ${if (it) "enabled" else "disabled"}")
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.GreenAccent, checkedTrackColor = FrostedTokens.GreenAccent.copy(alpha = 0.35f))
-                            )
-                        }
-
-                        if (downloadingUpdate) {
-                            LinearProgressIndicator(
-                                progress = { updateProgress },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-                                color = FrostedTokens.GreenAccent,
-                                trackColor = Color(0x33FFFFFF)
-                            )
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                modifier = Modifier.weight(1f),
-                                enabled = !checkingUpdate && !downloadingUpdate,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent.copy(alpha = 0.22f), contentColor = FrostedTokens.CyanAccent),
-                                onClick = { checkForUpdates(triggerAutoInstall = false) }
-                            ) {
-                                if (checkingUpdate) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = FrostedTokens.CyanAccent)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Checking...")
-                                } else {
-                                    Text("Directly Check for Updates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            availableUpdate?.let { info ->
-                                Button(
-                                    enabled = !downloadingUpdate,
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.GreenAccent, contentColor = Color.Black),
-                                    onClick = { installUpdate(info) }
-                                ) {
-                                    Text("Install ${info.tagName}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        if (needsInstallPerm) {
-                            OutlinedButton(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                onClick = { appUpdater.openInstallPermission() }
-                            ) {
-                                Text("Grant 'Install Unknown Apps' Permission", color = FrostedTokens.AmberAccent, fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    // Execution Log Card
-                    FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 5) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Execution Log (${logs.size})", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Row {
-                                TextButton(onClick = { if (logs.isNotEmpty()) copyToClipboard("log", logs.joinToString("\n")) }) {
-                                    Text("Copy", color = FrostedTokens.CyanAccent, fontSize = 12.sp)
-                                }
-                                TextButton(onClick = { logs.clear() }) {
-                                    Text("Clear", color = FrostedTokens.TextMuted, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(150.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0x99000000))
-                                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(14.dp))
-                        ) {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(10.dp),
-                                state = listState,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                if (logs.isEmpty()) {
-                                    item { Text("No events yet.", color = FrostedTokens.TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
-                                } else {
-                                    items(logs) { line ->
-                                        val color = when {
-                                            line.contains("error", ignoreCase = true) || line.contains("failed", ignoreCase = true) -> FrostedTokens.RedAccent
-                                            line.contains("Success:", ignoreCase = true) || line.contains("Done:", ignoreCase = true) || line.contains("LLM OK", ignoreCase = true) -> FrostedTokens.GreenAccent
-                                            line.contains("Fallback", ignoreCase = true) || line.contains("Note:", ignoreCase = true) || line.contains("Ask user:", ignoreCase = true) -> FrostedTokens.AmberAccent
-                                            else -> Color(0xFFD6DEEB)
-                                        }
-                                        Text(line, color = color, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Collapsible AI & Display Settings Card
-                    FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 6) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { settingsExpanded = !settingsExpanded },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("AI, Model & Visual Settings", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(if (settingsExpanded) "Hide ▲" else "Show ▼", color = FrostedTokens.CyanAccent, fontSize = 12.sp)
-                        }
-
-                        if (settingsExpanded) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Lightweight Visual Mode", color = FrostedTokens.TextHigh, fontSize = 12.sp)
-                                    Text(
-                                        if (recommendedLightweight) "Recommended on this device (reduces blur)" else "Disables backdrop blur for extra battery/FPS",
-                                        color = FrostedTokens.TextMuted,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                                Switch(
-                                    checked = lightweightGlass,
-                                    onCheckedChange = {
-                                        lightweightGlass = it
-                                        prefs.edit().putBoolean(PREF_LIGHTWEIGHT_GLASS, it).apply()
-                                    },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.CyanAccent, checkedTrackColor = FrostedTokens.CyanAccent.copy(alpha = 0.35f))
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = llmMode == LlmMode.LOCAL,
-                                    onClick = {
-                                        llmMode = LlmMode.LOCAL
-                                        saveSettings(showFeedback = false)
-                                        appendLog("Switched backend to LOCAL")
-                                    },
-                                    label = { Text("Local 127.0.0.1") },
-                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f), selectedLabelColor = FrostedTokens.CyanAccent, labelColor = FrostedTokens.TextMuted)
-                                )
-                                FilterChip(
-                                    selected = llmMode == LlmMode.GEMINI,
-                                    onClick = {
-                                        llmMode = LlmMode.GEMINI
-                                        saveSettings(showFeedback = false)
-                                        appendLog("Switched backend to GEMINI")
-                                    },
-                                    label = { Text("Gemini API") },
-                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = FrostedTokens.VioletAccent.copy(alpha = 0.30f), selectedLabelColor = FrostedTokens.TextHigh, labelColor = FrostedTokens.TextMuted)
-                                )
-                            }
-
-                            if (llmMode == LlmMode.GEMINI) {
-                                OutlinedTextField(
-                                    value = apiKey,
-                                    onValueChange = {
-                                        apiKey = it
-                                        prefs.edit().putString(LlmClient.PREF_GEMINI_KEY, llmClient.cleanApiKey(it)).apply()
-                                    },
-                                    label = { Text("Gemini API Key") },
-                                    singleLine = true,
-                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        TextButton(onClick = { showApiKey = !showApiKey }) {
-                                            Text(if (showApiKey) "Hide" else "Show", color = FrostedTokens.CyanAccent, fontSize = 11.sp)
-                                        }
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = geminiModel,
-                                    onValueChange = {
-                                        geminiModel = it
-                                        prefs.edit().putString(LlmClient.PREF_GEMINI_MODEL, it.trim()).apply()
-                                    },
-                                    label = { Text("Gemini Model ID") },
-                                    placeholder = { Text(LlmClient.DEFAULT_GEMINI_MODEL) },
-                                    singleLine = true,
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            } else {
-                                OutlinedTextField(
-                                    value = localEndpoint,
-                                    onValueChange = {
-                                        localEndpoint = it
-                                        prefs.edit().putString(LlmClient.PREF_LOCAL_ENDPOINT, it.trim()).apply()
-                                    },
-                                    label = { Text("Local Endpoint URL") },
-                                    placeholder = { Text(LlmClient.DEFAULT_LOCAL_ENDPOINT) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = modelUrl,
-                                    onValueChange = {
-                                        modelUrl = it
-                                        prefs.edit().putString(LlmClient.PREF_MODEL_URL, it.trim()).apply()
-                                    },
-                                    label = { Text("GGUF Model Download URL") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !isTestingConnection,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.VioletAccent, contentColor = Color.White),
-                                    onClick = {
-                                        saveSettings(showFeedback = false)
-                                        isTestingConnection = true
-                                        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Testing ${llmMode.name} connection...")
-                                        scope.launch {
-                                            try {
-                                                val res = llmClient.testConnection(llmMode, apiKey, localEndpoint, geminiModel)
-                                                if (res.success) {
-                                                    val msg = "Connection OK (${res.endpoint}, ${res.latencyMs}ms)"
-                                                    appendLog("Success: $msg")
-                                                    AgentStateBus.update(status = OverlayStatus.SUCCESS, message = msg)
-                                                } else {
-                                                    val msg = res.error ?: "Connection test failed"
-                                                    appendLog("Connection failed: $msg")
-                                                    AgentStateBus.update(status = OverlayStatus.ERROR, message = msg)
-                                                }
-                                            } finally {
-                                                isTestingConnection = false
+                                        FrostedPill("Mic", FrostedTokens.MintAccent) {
+                                            ensureNotifPermission()
+                                            if (!hasMicPermission()) {
+                                                pendingLiveStartAfterMic = false
+                                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            } else {
+                                                OverlayService.triggerVoiceOnce(context)
                                             }
                                         }
                                     }
-                                ) {
-                                    if (isTestingConnection) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Testing...")
-                                    } else {
-                                        Text("Test Connection")
-                                    }
                                 }
-                                OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = { saveSettings(showFeedback = true) }) {
-                                    Text("Save", color = FrostedTokens.TextHigh)
+
+                                Surface(
+                                    color = statusColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (busState.isRunning || busState.isLiveActive) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = statusColor)
+                                        }
+                                        Text(busState.message, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
 
-                            if (llmMode == LlmMode.LOCAL) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FrostedButton("Download Model", Modifier.weight(1f)) {
-                                        val name = modelUrl.trim().substringAfterLast('/').substringBefore('?')
-                                            .ifBlank { "model_${System.currentTimeMillis()}.gguf" }
-                                        val res = modelManager.downloadModel(modelUrl, name)
-                                        appendLog(res.message)
-                                        AgentStateBus.update(status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR, message = res.message)
-                                        modelList = modelManager.listModels()
+                            // Voice & Live Assist Card
+                            FrostedSurfaceCard(
+                                accentColor = if (busState.isLiveActive || busState.isWakeActive) FrostedTokens.MintAccent else FrostedTokens.VioletAccent,
+                                lightweight = lightweightGlass,
+                                revealIndex = 1
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Live Voice & Screen", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Continuous mic + spoken answers + live screenshots", color = FrostedTokens.TextMuted, fontSize = 11.sp)
                                     }
-                                    FrostedButton("Import .gguf", Modifier.weight(1f)) { importLauncher.launch(arrayOf("*/*")) }
+                                    Button(
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (busState.isLiveActive) FrostedTokens.RedAccent else FrostedTokens.VioletAccent,
+                                            contentColor = Color.White
+                                        ),
+                                        onClick = {
+                                            ensureNotifPermission()
+                                            saveSettings(false)
+                                            if (busState.isLiveActive) {
+                                                OverlayService.stopLiveAssist(context)
+                                            } else if (!hasMicPermission()) {
+                                                pendingLiveStartAfterMic = true
+                                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            } else {
+                                                OverlayService.startLiveAssist(context)
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (busState.isLiveActive) "Stop Live" else "Start Live", fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                modelList.forEach { file ->
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        val sizeMb = String.format(Locale.US, "%.1f", file.length() / 1024.0 / 1024.0)
-                                        Text("${file.name} ($sizeMb MB)", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                        TextButton(onClick = { copyToClipboard("model path", file.absolutePath) }) { Text("Copy", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
-                                        TextButton(onClick = {
-                                            val res = modelManager.deleteModel(file)
-                                            appendLog(res.message)
-                                            modelList = modelManager.listModels()
-                                        }) { Text("Del", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Hey Galaxy Wake Phrase: ${busState.wakeStatus}", color = if (busState.isWakeActive) FrostedTokens.MintAccent else FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                    FrostedPill(
+                                        label = if (busState.isWakeActive) "Wake ON" else "Wake OFF",
+                                        accent = FrostedTokens.MintAccent,
+                                        active = busState.isWakeActive
+                                    ) {
+                                        ensureNotifPermission()
+                                        if (busState.isWakeActive) OverlayService.stopWakeWord(context)
+                                        else if (!hasMicPermission()) {
+                                            pendingLiveStartAfterMic = false
+                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        } else OverlayService.startWakeWord(context)
+                                    }
+                                }
+                            }
+
+                            // Quick Presets Card
+                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 2) {
+                                Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FrostedPill("Play Music") { commandInput = "play music"; executeCommand("play music") }
+                                    FrostedPill("YouTube") { commandInput = "open YouTube"; executeCommand("open YouTube") }
+                                    FrostedPill("VidMate") { commandInput = "open VidMate"; executeCommand("open VidMate") }
+                                    FrostedPill("Hotspot ON") { executeCommand("turn on mobile hotspot") }
+                                    FrostedPill("Hotspot OFF") { executeCommand("turn off mobile hotspot") }
+                                    FrostedPill("Flash") { executeCommand("toggle flashlight") }
+                                    FrostedPill("Gallery PDF") {
+                                        commandInput = "Open Samsung Gallery, go to Camera, select top 4 photos in reverse order using long press on 4th then tap 3rd 2nd 1st, create PDF, open three-dot More menu to Share, and send to realm airtel on WhatsApp"
+                                    }
+                                    FrostedPill("Demo Arrow") {
+                                        if (!overlayAllowed) openOverlayPermission()
+                                        else {
+                                            OverlayService.startOverlay(context)
+                                            AgentStateBus.setAnnotations(listOf(ScreenAnnotation(AnnotationKind.ARROW, 220f, 320f, 760f, 470f, "Tap here?", AndroidColor.parseColor("#FFAB40"), true)))
+                                        }
+                                    }
+                                    FrostedPill("Demo Box") {
+                                        if (!overlayAllowed) openOverlayPermission()
+                                        else {
+                                            OverlayService.startOverlay(context)
+                                            AgentStateBus.setAnnotations(listOf(ScreenAnnotation(AnnotationKind.BOX, 120f, 360f, 880f, 520f, "Need confirm", AndroidColor.parseColor("#00E5FF"), true)))
+                                        }
+                                    }
+                                    FrostedPill("Clear Marks") { AgentStateBus.clearAnnotations() }
+                                    FrostedPill("Lock") { executeQuickAction("lock_screen", "Lock") }
+                                    FrostedPill("Home") { executeQuickAction("home", "Home") }
+                                    FrostedPill("Back") { executeQuickAction("back", "Back") }
+                                    FrostedPill("Notif") { executeQuickAction("notifications", "Notifications") }
+                                    FrostedPill("QS") { executeQuickAction("quick_settings", "Quick Settings") }
+                                    FrostedPill("Shot") { executeQuickAction("screenshot", "Screenshot") }
+                                }
+                            }
+
+                            // Execution Log Card
+                            FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Activity Log (${logs.size})", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Row {
+                                        TextButton(onClick = { if (logs.isNotEmpty()) copyToClipboard("log", logs.joinToString("\n")) }) { Text("Copy", color = FrostedTokens.CyanAccent, fontSize = 12.sp) }
+                                        TextButton(onClick = { logs.clear() }) { Text("Clear", color = FrostedTokens.TextMuted, fontSize = 12.sp) }
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().height(155.dp).clip(RoundedCornerShape(14.dp)).background(Color(0x99000000)).border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(14.dp))
+                                ) {
+                                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(10.dp), state = listState, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        if (logs.isEmpty()) item { Text("Ready for commands.", color = FrostedTokens.TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                                        else items(logs) { line ->
+                                            val c = when {
+                                                line.contains("error", true) || line.contains("failed", true) -> FrostedTokens.RedAccent
+                                                line.contains("Success:", true) || line.contains("Done:", true) || line.contains("LLM OK", true) -> FrostedTokens.GreenAccent
+                                                line.contains("Fallback", true) || line.contains("Note:", true) || line.contains("Ask user:", true) -> FrostedTokens.AmberAccent
+                                                else -> Color(0xFFD6DEEB)
+                                            }
+                                            Text(line, color = c, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // ===== SETTINGS SECTION =====
+                            // AI Providers Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("AI Providers", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LlmMode.values().forEach { provider ->
+                                        FilterChip(
+                                            selected = llmMode == provider,
+                                            onClick = {
+                                                llmMode = provider
+                                                saveSettings(false)
+                                                appendLog("Switched provider to ${provider.displayName}")
+                                            },
+                                            label = { Text(provider.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f),
+                                                selectedLabelColor = FrostedTokens.CyanAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+
+                                when (llmMode) {
+                                    LlmMode.GEMINI -> {
+                                        SecretField("Gemini API Key", geminiKey, showSecret, { geminiKey = it }, { showSecret = !showSecret }, fieldColors)
+                                        OutlinedTextField(value = geminiModel, onValueChange = { geminiModel = it }, label = { Text("Gemini Model ID") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                    }
+                                    LlmMode.OPENAI -> {
+                                        SecretField("OpenAI API Key", openaiKey, showSecret, { openaiKey = it }, { showSecret = !showSecret }, fieldColors)
+                                        OutlinedTextField(value = openaiModel, onValueChange = { openaiModel = it }, label = { Text("OpenAI Model ID") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                    }
+                                    LlmMode.CLAUDE -> {
+                                        SecretField("Claude (Anthropic) API Key", claudeKey, showSecret, { claudeKey = it }, { showSecret = !showSecret }, fieldColors)
+                                        OutlinedTextField(value = claudeModel, onValueChange = { claudeModel = it }, label = { Text("Claude Model ID") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                    }
+                                    LlmMode.OPENROUTER -> {
+                                        SecretField("OpenRouter API Key", openrouterKey, showSecret, { openrouterKey = it }, { showSecret = !showSecret }, fieldColors)
+                                        OutlinedTextField(value = openrouterModel, onValueChange = { openrouterModel = it }, label = { Text("OpenRouter Model ID") }, placeholder = { Text(LlmClient.DEFAULT_OPENROUTER_MODEL) }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                    }
+                                    LlmMode.OLLAMA -> {
+                                        OutlinedTextField(value = ollamaEndpoint, onValueChange = { ollamaEndpoint = it }, label = { Text("Ollama Server URL") }, placeholder = { Text("http://192.168.1.x:11434/api/chat") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                        OutlinedTextField(value = ollamaModel, onValueChange = { ollamaModel = it }, label = { Text("Ollama Model Name") }, placeholder = { Text(LlmClient.DEFAULT_OLLAMA_MODEL) }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                        SecretField("Ollama Bearer Key (optional)", ollamaKey, showSecret, { ollamaKey = it }, { showSecret = !showSecret }, fieldColors)
+                                    }
+                                    LlmMode.LOCAL -> {
+                                        OutlinedTextField(value = localEndpoint, onValueChange = { localEndpoint = it }, label = { Text("Local Server Endpoint URL") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                        OutlinedTextField(value = modelUrl, onValueChange = { modelUrl = it }, label = { Text("GGUF Download URL") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FrostedButton("Download Model", Modifier.weight(1f)) {
+                                                val name = modelUrl.trim().substringAfterLast('/').substringBefore('?').ifBlank { "model_${System.currentTimeMillis()}.gguf" }
+                                                val res = modelManager.downloadModel(modelUrl, name)
+                                                appendLog(res.message)
+                                                modelList = modelManager.listModels()
+                                            }
+                                            FrostedButton("Import .gguf", Modifier.weight(1f)) { importLauncher.launch(arrayOf("*/*")) }
+                                        }
+                                        modelList.forEach { file ->
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text("${file.name} (${String.format(Locale.US, "%.1f", file.length() / 1024.0 / 1024.0)} MB)", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                TextButton(onClick = { copyToClipboard("path", file.absolutePath) }) { Text("Copy", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                                TextButton(onClick = { modelManager.deleteModel(file); modelList = modelManager.listModels() }) { Text("Del", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !isTestingConnection,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.VioletAccent, contentColor = Color.White),
+                                        onClick = {
+                                            saveSettings(false)
+                                            isTestingConnection = true
+                                            scope.launch {
+                                                try {
+                                                    val res = llmClient.testConnection(llmMode, currentKey(llmMode), currentEndpoint(llmMode), currentModel(llmMode))
+                                                    val msg = if (res.success) "${llmMode.displayName} OK (${res.latencyMs}ms)" else (res.error ?: "Connection failed")
+                                                    appendLog(if (res.success) "Success: $msg" else "Error: $msg")
+                                                    Toast.makeText(context, msg.take(80), Toast.LENGTH_SHORT).show()
+                                                } finally {
+                                                    isTestingConnection = false
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        if (isTestingConnection) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                        else Text("Test ${llmMode.displayName}")
+                                    }
+                                    OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = { saveSettings(true) }) {
+                                        Text("Save", color = FrostedTokens.TextHigh)
+                                    }
+                                }
+                            }
+
+                            // Permissions Card
+                            FrostedSurfaceCard(accentColor = if (accConnected) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent, lightweight = lightweightGlass, revealIndex = 1) {
+                                Text("System Permissions", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FrostedButton("Accessibility", Modifier.weight(1f)) {
+                                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                    }
+                                    FrostedButton("Draw Over Apps", Modifier.weight(1f)) { openOverlayPermission() }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FrostedButton(if (batteryUnrestricted) "Battery OK" else "Unrestrict Battery", Modifier.weight(1f)) {
+                                        try {
+                                            val intent = if (!batteryUnrestricted) Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply { data = Uri.parse("package:$packageName") }
+                                            else Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            startActivity(intent)
+                                        } catch (_: Exception) {
+                                            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                        }
+                                    }
+                                    FrostedButton(if (canInstallApk) "Install APK OK" else "Allow Installs", Modifier.weight(1f)) { appUpdater.openInstallPermission() }
+                                }
+                            }
+
+                            // Vision, Live, Overlay & Display Card
+                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 2) {
+                                Text("Vision, Live & Visuals", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate / sparse screens", useVision) { useVision = it; saveSettings(false) }
+                                SettingSwitchRow("Show On-Screen Action / Fill Pill", "Shows active step & text fills over other apps", showActionPill) { showActionPill = it; saveSettings(false) }
+                                SettingSwitchRow("Auto-Act in Live Mode", "Executes actions toward your Live Goal", liveAutoAct) { liveAutoAct = it; saveSettings(false) }
+                                SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Reduces blur for extra FPS/battery", lightweightGlass) { lightweightGlass = it; saveSettings(false) }
+                                OutlinedTextField(value = liveGoal, onValueChange = { liveGoal = it; saveSettings(false) }, label = { Text("Default Live Goal") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Live Interval:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
+                                    listOf(2, 4, 6, 10).forEach { sec ->
+                                        FilterChip(
+                                            selected = liveIntervalSec == sec,
+                                            onClick = { liveIntervalSec = sec; saveSettings(false) },
+                                            label = { Text("${sec}s", fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f), selectedLabelColor = FrostedTokens.CyanAccent, labelColor = FrostedTokens.TextMuted)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // App Updates Card
+                            FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                Text("App Updates (GitHub)", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(updateStatus, color = if (availableUpdate != null) FrostedTokens.GreenAccent else if (signatureMismatchFile != null) FrostedTokens.AmberAccent else FrostedTokens.TextMuted, fontSize = 11.sp)
+                                SettingSwitchRow("Auto Update", "Checks & installs latest GitHub release on launch", autoUpdate) {
+                                    autoUpdate = it
+                                    appUpdater.setAutoUpdateEnabled(it)
+                                }
+                                if (downloadingUpdate) {
+                                    LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)), color = FrostedTokens.GreenAccent, trackColor = Color(0x33FFFFFF))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !checkingUpdate && !downloadingUpdate,
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent.copy(alpha = 0.22f), contentColor = FrostedTokens.CyanAccent),
+                                        onClick = { checkForUpdates(false) }
+                                    ) { Text(if (checkingUpdate) "Checking..." else "Directly Check for Updates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    availableUpdate?.let { info ->
+                                        Button(
+                                            enabled = !downloadingUpdate,
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.GreenAccent, contentColor = Color.Black),
+                                            onClick = { installUpdate(info) }
+                                        ) { Text("Install ${info.tagName}", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                if (signatureMismatchFile != null) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), onClick = { appUpdater.openUninstallSelf() }) {
+                                            Text("1. Uninstall Old", color = FrostedTokens.AmberAccent, fontSize = 11.sp)
+                                        }
+                                        Button(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.GreenAccent, contentColor = Color.Black), onClick = {
+                                            signatureMismatchFile?.let { runCatching { appUpdater.openWithFileProvider(it) } }
+                                        }) { Text("2. Install New", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                if (needsInstallPerm) {
+                                    OutlinedButton(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), onClick = { appUpdater.openInstallPermission() }) {
+                                        Text("Allow 'Install Unknown Apps'", color = FrostedTokens.AmberAccent, fontSize = 12.sp)
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
-        return try {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        } catch (_: Exception) {
-            null
+    @Composable
+    private fun DockTabItem(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+        Surface(
+            color = if (selected) accent.copy(alpha = 0.24f) else Color.Transparent,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+                .then(
+                    if (selected) Modifier.border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(50))
+                    else Modifier
+                )
+                .clickable(onClick = onClick)
+        ) {
+            Text(
+                text = label,
+                color = if (selected) FrostedTokens.TextHigh else FrostedTokens.TextMuted,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+            )
         }
+    }
+
+    @Composable
+    private fun SettingSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(title, color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(subtitle, color = FrostedTokens.TextMuted, fontSize = 10.sp)
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                colors = SwitchDefaults.colors(checkedThumbColor = FrostedTokens.CyanAccent, checkedTrackColor = FrostedTokens.CyanAccent.copy(alpha = 0.35f))
+            )
+        }
+    }
+
+    @Composable
+    private fun SecretField(
+        label: String,
+        value: String,
+        visible: Boolean,
+        onValueChange: (String) -> Unit,
+        onToggleVisible: () -> Unit,
+        colors: androidx.compose.material3.TextFieldColors
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            singleLine = true,
+            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                TextButton(onClick = onToggleVisible) {
+                    Text(if (visible) "Hide" else "Show", color = FrostedTokens.CyanAccent, fontSize = 11.sp)
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            colors = colors,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     @Composable

@@ -1,14 +1,18 @@
 package com.realm.galaxyagent
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,6 +39,8 @@ data class UpdateCheckResult(
 data class InstallResult(
     val success: Boolean,
     val needsPermission: Boolean = false,
+    val signatureMismatch: Boolean = false,
+    val downloadedApk: File? = null,
     val message: String = ""
 )
 
@@ -124,7 +130,7 @@ class AppUpdater(
             val localNum = installedBuildCode()
             val newer = remoteNum > localNum || (remoteNum == localNum && tag.removePrefix("v") != installedVersionName())
             val info = UpdateInfo(tag, name, body, remoteNum, apkUrl, apkSize, newer)
-            val summary = if (newer) "New build $tag ready (installed: v${installedVersionName()})"
+            val summary = if (newer) "New build $tag ready (installed: v${installedVersionName()} / #$localNum)"
             else "Already latest (v${installedVersionName()} / #$localNum)"
             UpdateCheckResult(true, info, summary)
         } catch (e: Exception) {
@@ -143,7 +149,7 @@ class AppUpdater(
             return@withContext InstallResult(
                 success = false,
                 needsPermission = true,
-                message = "Enable 'Install unknown apps' for GalaxyAgent first."
+                message = "Enable 'Install unknown apps' for Galaxy Agent first."
             )
         }
         val dir = File(context.cacheDir, "updates").apply { if (!exists()) mkdirs() }
@@ -178,23 +184,126 @@ class AppUpdater(
                     }
                 }
             }
-            onProgress(1f, "Opening installer...")
-            withContext(Dispatchers.Main) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
-                val install = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(install)
+
+            onProgress(1f, "Verifying APK signature...")
+            val validation = validateArchiveAndSignature(dest)
+            if (validation == SignatureCheck.INVALID_ARCHIVE) {
+                dest.delete()
+                return@withContext InstallResult(false, message = "Downloaded APK is corrupt or incomplete.")
             }
-            InstallResult(true, message = "Installer opened for ${info.tagName}")
+            if (validation == SignatureCheck.MISMATCH) {
+                return@withContext InstallResult(
+                    success = false,
+                    signatureMismatch = true,
+                    downloadedApk = dest,
+                    message = "Signing key changed from your older installed build. Uninstall Galaxy Agent once, then install ${info.tagName}. Future updates will install directly without uninstalling!"
+                )
+            }
+
+            onProgress(1f, "Starting Package Installer session...")
+            val committed = installViaPackageInstaller(dest)
+            if (committed) {
+                InstallResult(true, downloadedApk = dest, message = "Confirm update in Package Installer for ${info.tagName}")
+            } else {
+                withContext(Dispatchers.Main) { openWithFileProvider(dest) }
+                InstallResult(true, downloadedApk = dest, message = "Opened installer for ${info.tagName}")
+            }
         } catch (e: Exception) {
-            if (dest.exists()) dest.delete()
             Log.e(TAG, "downloadAndInstall failed", e)
             InstallResult(false, message = "Update error: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private enum class SignatureCheck { MATCH, MISMATCH, INVALID_ARCHIVE }
+
+    private fun validateArchiveAndSignature(apkFile: File): SignatureCheck {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return SignatureCheck.INVALID_ARCHIVE
+            if (archiveInfo.packageName != context.packageName) {
+                Log.w(TAG, "Archive package mismatch: ${archiveInfo.packageName}")
+                return SignatureCheck.INVALID_ARCHIVE
+            }
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val archiveSigs = readSignaturesHex(archiveInfo)
+            val installedSigs = readSignaturesHex(installedInfo)
+            if (archiveSigs.isNotEmpty() && installedSigs.isNotEmpty() && archiveSigs != installedSigs) {
+                Log.w(TAG, "APK signing certificate differs from installed app")
+                SignatureCheck.MISMATCH
+            } else {
+                SignatureCheck.MATCH
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Signature check skipped due to error", e)
+            SignatureCheck.MATCH
+        }
+    }
+
+    private fun readSignaturesHex(info: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        return sigs.map { it.toCharsString() }.toSet()
+    }
+
+    private fun installViaPackageInstaller(apkFile: File): Boolean {
+        return try {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+            val sessionId = installer.createSession(params)
+            val session = installer.openSession(sessionId)
+            session.use { s ->
+                FileInputStream(apkFile).use { input ->
+                    s.openWrite("galaxyagent_update.apk", 0, apkFile.length()).use { out ->
+                        input.copyTo(out)
+                        s.fsync(out)
+                    }
+                }
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+                val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, pendingFlags)
+                s.commit(pendingIntent.intentSender)
+            }
+            Log.i(TAG, "Committed PackageInstaller session $sessionId")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "PackageInstaller session failed; falling back to ACTION_VIEW", e)
+            false
+        }
+    }
+
+    fun openWithFileProvider(apkFile: File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(install)
+    }
+
+    fun openUninstallSelf() {
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${context.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 
     private fun openWithRedirects(startUrl: String): HttpURLConnection {

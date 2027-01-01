@@ -1,19 +1,22 @@
-PROGRESS.md for GalaxyAgent Android App
+PROGRESS.md for Galaxy Agent Android App
 
 [x] settings.gradle.kts & root build.gradle.kts
-[x] app/build.gradle.kts & .github/workflows/build.yml
-[x] app/src/main/AndroidManifest.xml & res/xml/file_paths.xml & res/values/styles.xml
-[x] app/src/main/res/xml/accessibility_service_config.xml & res/values/strings.xml
-[x] app/src/main/java/com/realm/galaxyagent/FrostedGlass.kt (modular frosted-glass theme, 1dp specular border, GPU spring motion, lightweight fallback)
-[x] app/src/main/java/com/realm/galaxyagent/LiveVoiceResponder.kt (Android TextToSpeech echo-safe voice reply handler)
-[x] app/src/main/java/com/realm/galaxyagent/WakeWordManager.kt (Hey Galaxy wake phrase + continuous CONVERSATION mode)
-[x] app/src/main/java/com/realm/galaxyagent/ScreenAnnotationView.kt (non-touchable boxes, arrows, circles, labels)
-[x] app/src/main/java/com/realm/galaxyagent/AppUpdater.kt (direct check & auto-update via GitHub Releases)
-[x] app/src/main/java/com/realm/galaxyagent/AgentAccessibilityService.kt (longPressAt, longClickNode, openMoreMenu, LongClick/Selected/Center nodes)
+[x] app/build.gradle.kts & .github/workflows/build.yml (persistent cached signing keystore + GitHub Release)
+[x] app/src/main/AndroidManifest.xml (custom adaptive icon, UPDATE_PACKAGES_WITHOUT_USER_ACTION, UpdateInstallReceiver, Poweramp/VidMate queries)
+[x] app/src/main/res/drawable/ic_launcher_background.xml & ic_launcher_foreground.xml & mipmap-anydpi-v26/ic_launcher*.xml
+[x] app/src/main/res/values/strings.xml ("Galaxy Agent") & styles.xml & xml/file_paths.xml
+[x] app/src/main/res/xml/accessibility_service_config.xml
+[x] app/src/main/java/com/realm/galaxyagent/FrostedGlass.kt
+[x] app/src/main/java/com/realm/galaxyagent/LiveVoiceResponder.kt
+[x] app/src/main/java/com/realm/galaxyagent/WakeWordManager.kt
+[x] app/src/main/java/com/realm/galaxyagent/ScreenAnnotationView.kt
+[x] app/src/main/java/com/realm/galaxyagent/UpdateInstallReceiver.kt (PackageInstaller result handler)
+[x] app/src/main/java/com/realm/galaxyagent/AppUpdater.kt (archive/signature check + PackageInstaller.Session)
+[x] app/src/main/java/com/realm/galaxyagent/AgentAccessibilityService.kt
 [x] app/src/main/java/com/realm/galaxyagent/AgentTileService.kt
-[x] app/src/main/java/com/realm/galaxyagent/AppLauncher.kt
-[x] app/src/main/java/com/realm/galaxyagent/LlmClient.kt (batch actions, Gallery PDF->More->Share guidance, askLiveConversation)
+[x] app/src/main/java/com/realm/galaxyagent/AppLauncher.kt (Poweramp playMusicInPoweramp + VidMate alias)
+[x] app/src/main/java/com/realm/galaxyagent/LlmClient.kt (Gemini, OpenAI, Claude, Ollama, OpenRouter, Local + Vision)
 [x] app/src/main/java/com/realm/galaxyagent/ModelManager.kt
-[x] app/src/main/java/com/realm/galaxyagent/AgentExecutor.kt (MAX_STEPS=30, batch actions, long_press, open_more_menu, smart share)
-[x] app/src/main/java/com/realm/galaxyagent/OverlayService.kt (continuous mic + TTS replies during Live Assist)
-[x] app/src/main/java/com/realm/galaxyagent/MainActivity.kt (modular FrostedGlass UI, Lightweight Glass toggle, Gallery PDF preset)
+[x] app/src/main/java/com/realm/galaxyagent/AgentExecutor.kt (MAX_STEPS=60, auto-vision for VidMate/sparse UI, Poweramp routing, Fill status pill)
+[x] app/src/main/java/com/realm/galaxyagent/OverlayService.kt (auto-show action/Fill pill, continuous Live mic+TTS, 60 steps)
+[x] app/src/main/java/com/realm/galaxyagent/MainActivity.kt (Home & Settings floating dock, all 6 AI providers, updater mismatch actions)

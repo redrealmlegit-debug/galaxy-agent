@@ -44,7 +44,10 @@ class AppLauncher(private val context: Context) {
             "calendar" to "com.samsung.android.calendar",
             "contacts" to "com.samsung.android.app.contacts",
             "phone" to "com.samsung.android.dialer",
-            "messages" to "com.samsung.android.messaging"
+            "messages" to "com.samsung.android.messaging",
+            "poweramp" to "com.maxmpz.audioplayer",
+            "music" to "com.maxmpz.audioplayer",
+            "vidmate" to "com.nemo.vidmate"
         )
 
         private val SETTINGS_ACTIONS = mapOf(
@@ -172,6 +175,53 @@ class AppLauncher(private val context: Context) {
             }
         }
         return AppLaunchResult(false, "Could not open Mobile Hotspot settings")
+    }
+
+    /** Plays music or searches a song/artist specifically in Poweramp. */
+    fun playMusicInPoweramp(rawQuery: String): AppLaunchResult {
+        val powerampPkg = "com.maxmpz.audioplayer"
+        val query = rawQuery.trim()
+            .replace(Regex("""(?i)\b(?:in|on|using|with)\s+poweramp\b"""), "")
+            .trim()
+        val isGenericResume = query.isEmpty() || query.lowercase() in setOf("music", "song", "songs", "some music", "my music", "audio")
+
+        if (isGenericResume) {
+            try {
+                val cmdIntent = Intent("com.maxmpz.audioplayer.API_COMMAND").apply {
+                    `package` = powerampPkg
+                    putExtra("cmd", 3) // TOGGLE_PLAY_PAUSE / RESUME in Poweramp API
+                }
+                context.startService(cmdIntent)
+                Log.i(TAG, "Sent Poweramp API resume command")
+            } catch (e: Exception) {
+                Log.w(TAG, "Poweramp API_COMMAND service failed; launching UI", e)
+            }
+            val launch = tryLaunchPackage(powerampPkg, "Poweramp")
+            return if (launch.success) {
+                AppLaunchResult(true, "Playing music in Poweramp", powerampPkg)
+            } else {
+                openApp("Poweramp")
+            }
+        }
+
+        return try {
+            val searchIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                `package` = powerampPkg
+                putExtra(android.app.SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(searchIntent)
+            Log.i(TAG, "Started Poweramp play-from-search for '$query'")
+            AppLaunchResult(true, "Playing \"$query\" in Poweramp", powerampPkg)
+        } catch (e: Exception) {
+            Log.w(TAG, "Poweramp play-from-search failed; launching app", e)
+            val launch = tryLaunchPackage(powerampPkg, "Poweramp")
+            if (launch.success) {
+                AppLaunchResult(true, "Opened Poweramp for \"$query\"", powerampPkg)
+            } else {
+                AppLaunchResult(false, "Poweramp ($powerampPkg) not installed or couldn't launch: ${e.message}")
+            }
+        }
     }
 
     private fun startSettingsAction(action: String, label: String): AppLaunchResult {

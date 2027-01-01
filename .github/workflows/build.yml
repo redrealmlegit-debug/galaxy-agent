@@ -26,17 +26,37 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Configure optional persistent keystore
+      - name: Restore cached signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/galaxy-agent-persistent.jks
+          key: galaxy-agent-signing-keystore-v1
+
+      - name: Configure persistent signing keystore
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/persistent.jks"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/persistent.jks" >> "$GITHUB_ENV"
-            echo "Using persistent signing keystore from secret."
+            echo "Using persistent signing keystore from GitHub secret."
           else
-            echo "No KEYSTORE_BASE64 secret configured; using default debug keystore."
+            KS="$HOME/.android/galaxy-agent-persistent.jks"
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$KS" ]; then
+              keytool -genkeypair -v -keystore "$KS" \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Galaxy Agent,O=GalaxyAgent,C=IN"
+              echo "Generated new cached persistent signing keystore."
+            else
+              echo "Reusing cached persistent signing keystore."
+            fi
+            echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
           fi
 
       - name: Build Debug APK
@@ -65,7 +85,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: GalaxyAgent v1.0.${{ github.run_number }}
-          body: "Automated build #${{ github.run_number }} from commit `${{ github.sha }}`.\nInstall directly via GalaxyAgent in-app updater."
+          name: Galaxy Agent v1.0.${{ github.run_number }}
+          body: "Automated build #${{ github.run_number }} from commit `${{ github.sha }}`.\nInstall directly via Galaxy Agent in-app updater."
           make_latest: "true"
           files: app/build/outputs/apk/debug/app-debug.apk

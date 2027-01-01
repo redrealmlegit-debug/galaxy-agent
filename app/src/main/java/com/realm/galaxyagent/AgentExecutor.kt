@@ -105,7 +105,8 @@ class AgentExecutor(
 ) {
     companion object {
         private const val TAG = "GalaxyAgentExec"
-        private const val MAX_STEPS = 30
+        private const val MAX_STEPS = 60
+        private val VISION_PRIORITY_PACKAGES = listOf("vidmate", "youtube", "tiktok", "instagram", "facebook", "chrome", "browser", "webview")
     }
 
     private val executionLock = Mutex()
@@ -117,8 +118,8 @@ class AgentExecutor(
         rawCommand: String,
         mode: LlmMode,
         apiKey: String,
-        localEndpoint: String,
-        geminiModel: String,
+        endpoint: String,
+        model: String,
         useVision: Boolean,
         onLog: (String) -> Unit
     ): ExecutionResult {
@@ -133,12 +134,22 @@ class AgentExecutor(
         AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
 
         try {
+            val directMusic = parseDirectMusicCommand(command)
+            if (directMusic != null) {
+                onLog("Direct Poweramp music: \"${directMusic.target}\"")
+                return executeAction(directMusic, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
             val directToggle = parseDirectToggleCommand(command)
             val directSimple = parseDirectSimpleCommand(command)
             val directWhatsApp = parseWhatsAppSendCommand(command)
 
-            // Instant hardware/toggle commands (like "turn on mobile hotspot" or "flashlight on")
-            // execute deterministically without risking the LLM choosing open_settings.
             if (directToggle != null) {
                 onLog("Direct toggle: ${directToggle.target} -> ${directToggle.state}")
                 return executeAction(directToggle, onLog).also { res ->
@@ -150,7 +161,6 @@ class AgentExecutor(
                 }
             }
 
-            // Simple single-step global/settings commands run instantaneously.
             if (directSimple != null && !isLikelyMultiStep(command)) {
                 onLog("Direct command: ${directSimple.action}${if (directSimple.target.isNotEmpty()) " (${directSimple.target})" else ""}")
                 return executeAction(directSimple, onLog).also { res ->
@@ -162,12 +172,8 @@ class AgentExecutor(
                 }
             }
 
-            // Multi-step autonomous observe -> think -> act loop.
-            val backendDesc = when (mode) {
-                LlmMode.LOCAL -> "Local (${localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT }})"
-                LlmMode.GEMINI -> "Gemini (${geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL }}${if (useVision) " + Vision" else ""})"
-            }
-            onLog("Multi-step run: \"$command\" via $backendDesc")
+            val backendDesc = "${mode.displayName} ($model${if (mode.supportsVision && useVision) " + Vision" else ""})"
+            onLog("Multi-step run (max $MAX_STEPS steps): \"$command\" via $backendDesc")
 
             val history = mutableListOf<String>()
             var lastLlmError = ""
@@ -181,14 +187,22 @@ class AgentExecutor(
                 }
 
                 val svc = AgentAccessibilityService.instance
+                val activePkg = if (svc != null) withContext(Dispatchers.IO) { svc.activePackageName().lowercase() } else ""
                 val screenContext = if (svc != null) {
                     withContext(Dispatchers.IO) { svc.readScreenNodes() }
                 } else {
                     if (step == 1) onLog("Note: AccessibilityService not connected (enable for screen reading & auto-tapping).")
                     ""
                 }
-                val screenshot = if (svc != null && mode == LlmMode.GEMINI && useVision) {
-                    withContext(Dispatchers.IO) { svc.takeScreenshotBase64() }
+
+                val isSparseOrVideo = activePkg.isNotBlank() && VISION_PRIORITY_PACKAGES.any { activePkg.contains(it) } ||
+                    screenContext.lines().count { it.isNotBlank() } < 8
+                val shouldCaptureScreenshot = svc != null && mode.supportsVision && (useVision || isSparseOrVideo)
+                val screenshot = if (shouldCaptureScreenshot) {
+                    if (!useVision && isSparseOrVideo && step == 1) {
+                        onLog("Auto-enabling screen screenshot for visual app (${activePkg.ifBlank { "sparse UI" }})")
+                    }
+                    withContext(Dispatchers.IO) { svc?.takeScreenshotBase64(maxWidth = 840, quality = 65) }
                 } else null
 
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$MAX_STEPS: thinking...")
@@ -202,8 +216,8 @@ class AgentExecutor(
                     screenshotBase64 = screenshot,
                     modeOverride = mode,
                     apiKeyOverride = apiKey,
-                    localEndpointOverride = localEndpoint,
-                    geminiModelOverride = geminiModel
+                    endpointOverride = endpoint,
+                    modelOverride = model
                 )
 
                 if (!llmResult.success) {
@@ -437,32 +451,41 @@ class AgentExecutor(
                 ExecutionResult(res.success, res.message)
             }
             "toggle_setting", "toggle" -> executeToggleSetting(action.target, action.state, onLog)
+            "play_music", "music", "play" -> {
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Playing in Poweramp...")
+                val res = withContext(Dispatchers.Main) { appLauncher.playMusicInPoweramp(action.target.ifBlank { action.text }) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
             "tap", "click" -> {
                 val svc = requireService() ?: return missingServiceResult("tap")
+                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Tapping $label...")
                 val ok = if (action.target.isNotBlank()) {
                     withContext(Dispatchers.IO) { svc.findAndClickNode(action.target) }
                 } else {
                     svc.tapAt(action.x, action.y)
                 }
-                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
                 val msg = if (ok) "Tapped $label" else "Failed to tap $label"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "long_press", "long_click", "hold" -> {
                 val svc = requireService() ?: return missingServiceResult("long_press")
+                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Long-pressing $label...")
                 val ok = if (action.target.isNotBlank()) {
                     svc.longClickNode(action.target)
                 } else {
                     svc.longPressAt(action.x, action.y, if (action.durationMs >= 450L) action.durationMs else 720L)
                 }
-                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
                 val msg = if (ok) "Long-pressed $label" else "Failed to long-press $label"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "open_more_menu", "more_menu", "overflow" -> {
                 val svc = requireService() ?: return missingServiceResult("open_more_menu")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Opening More menu (⋮)...")
                 val ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
                 val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button"
                 onLog(msg)
@@ -470,6 +493,7 @@ class AgentExecutor(
             }
             "share" -> {
                 val svc = requireService() ?: return missingServiceResult("share")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Sharing...")
                 val directShare = withContext(Dispatchers.IO) {
                     svc.findAndClickAny(listOf("Share", "Share via", "share_button", "action_share"), skipEditable = true)
                 }
@@ -478,7 +502,6 @@ class AgentExecutor(
                     onLog(msg)
                     ExecutionResult(true, msg)
                 } else {
-                    // In Samsung Gallery / PDF viewers, Share often sits inside the three-dot More menu.
                     val openedMore = withContext(Dispatchers.IO) { svc.openMoreMenu() }
                     if (!openedMore) {
                         val msg = "Share not visible and More options (⋮) menu not found"
@@ -497,10 +520,11 @@ class AgentExecutor(
             }
             "type", "input", "set_text" -> {
                 val svc = requireService() ?: return missingServiceResult("type")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Fill: \"${action.text.take(40)}\"")
                 val ok = withContext(Dispatchers.IO) {
                     svc.setText(action.text, targetQuery = action.target.ifBlank { null }, submit = action.submit)
                 }
-                val msg = if (ok) "Typed \"${action.text}\"" else "Failed to type: no editable field found"
+                val msg = if (ok) "Filled \"${action.text}\"" else "Failed to fill: no editable field found"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
@@ -810,6 +834,23 @@ class AgentExecutor(
             lower.contains("text ") ||
             lower.contains("search for ") ||
             lower.contains("play ")
+    }
+
+    private fun parseDirectMusicCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val lower = cleaned.lowercase()
+        if (lower.contains("youtube") || lower.contains("vidmate") || lower.contains("spotify")) return null
+        return when {
+            lower in listOf("play music", "start music", "resume music", "open music", "play my music", "play song", "play songs", "play") ->
+                AgentAction("play_music", target = "")
+            lower.startsWith("play music ") ->
+                AgentAction("play_music", target = cleaned.substring(11).trim())
+            lower.startsWith("play song ") ->
+                AgentAction("play_music", target = cleaned.substring(10).trim())
+            lower.startsWith("play ") && (lower.contains("poweramp") || !lower.contains("video")) ->
+                AgentAction("play_music", target = cleaned.substring(5).trim())
+            else -> null
+        }
     }
 
     private fun parseDirectToggleCommand(raw: String): AgentAction? {
