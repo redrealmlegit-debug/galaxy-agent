@@ -111,9 +111,9 @@ class AgentExecutor(
         private const val TAG = "GalaxyAgentExec"
         private const val MAX_STEPS = 60
         private val VISION_PRIORITY_PACKAGES = listOf(
-            "vidmate", "youtube", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
+            "vidmate", "youtube", "morphe", "revanced", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
             "gallery", "photos", "camera", "pdf", "files", "myfiles", "subway", "surfer", "game", "farmer",
-            "moviebox", "oneroom", "challegram", "telegram", "clock", "offlinegames", "offline", "watersort", "water.sort", "puzzle"
+            "moviebox", "oneroom", "challegram", "telegram", "clock", "offlinegames", "offline", "watersort", "water.sort", "puzzle", "launcher"
         )
     }
 
@@ -143,6 +143,18 @@ class AgentExecutor(
         AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
 
         try {
+            val directStopwatch = parseDirectStopwatchCommand(command)
+            if (directStopwatch != null) {
+                onLog("Direct Clock stopwatch (state=${directStopwatch.state})")
+                return executeAction(directStopwatch, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
             val directTimer = parseDirectTimerCommand(command)
             if (directTimer != null) {
                 onLog("Direct Clock timer: ${directTimer.durationMs / 1000L}s")
@@ -159,6 +171,42 @@ class AgentExecutor(
             if (directAlarms != null) {
                 onLog("Direct Clock alarms: \"${directAlarms.text}\"")
                 return executeAction(directAlarms, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directDraw = parseDirectDrawCommand(command)
+            if (directDraw != null) {
+                onLog("Direct screen draw: ${directDraw.action} \"${directDraw.text}\"")
+                return executeAction(directDraw, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directFinder = parseDirectFinderCommand(command)
+            if (directFinder != null) {
+                onLog("Direct Samsung Finder launch")
+                return executeAction(directFinder, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
+                }
+            }
+
+            val directPlayStore = parseDirectPlayStoreCommand(command)
+            if (directPlayStore != null) {
+                onLog("Direct Play Store search: \"${directPlayStore.target}\"")
+                return executeAction(directPlayStore, onLog).also { res ->
                     AgentStateBus.update(
                         status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
                         message = res.summary,
@@ -505,6 +553,22 @@ class AgentExecutor(
                 onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
                 ExecutionResult(res.success, res.message, res.packageName ?: "")
             }
+            "open_finder", "samsung_finder" -> {
+                val res = withContext(Dispatchers.IO) { appLauncher.openFinderOnly() }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
+            "play_store", "search_play_store" -> {
+                val res = withContext(Dispatchers.Main) { appLauncher.openPlayStoreSearch(action.target.ifBlank { action.text }) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message)
+            }
+            "open_stopwatch", "stopwatch" -> {
+                val autoStart = action.state.equals("start", true) || action.state.isBlank()
+                val res = withContext(Dispatchers.IO) { appLauncher.openStopwatch(autoStart) }
+                onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
+                ExecutionResult(res.success, res.message, res.packageName ?: "")
+            }
             "find_app", "search_app" -> {
                 val res = withContext(Dispatchers.IO) { appLauncher.findApp(action.target.ifBlank { action.text }) }
                 onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
@@ -689,30 +753,32 @@ class AgentExecutor(
             "lock", "lock_screen" -> runGlobalAction("Lock Screen") { it.performLockScreen() }.also { onLog(it.summary) }
             "screenshot" -> runGlobalAction("Screenshot") { it.performTakeScreenshot() }.also { onLog(it.summary) }
             "draw_box", "box", "highlight" -> {
+                ensureOverlayForDrawing()
                 val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
                 val ann = ScreenAnnotation(
                     kind = AnnotationKind.BOX,
-                    x1 = action.x,
-                    y1 = action.y,
-                    x2 = if (action.x2 > 0f) action.x2 else action.x + 220f,
-                    y2 = if (action.y2 > 0f) action.y2 else action.y + 110f,
+                    x1 = if (action.x > 0f) action.x else 220f,
+                    y1 = if (action.y > 0f) action.y else 380f,
+                    x2 = if (action.x2 > 0f) action.x2 else 780f,
+                    y2 = if (action.y2 > 0f) action.y2 else 580f,
                     label = label,
                     colorHex = android.graphics.Color.parseColor("#00E5FF"),
                     normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
                 )
                 AgentStateBus.setAnnotations(listOf(ann))
-                val msg = "Highlighted box on screen${if (label.isNotBlank()) ": $label" else ""}"
+                val msg = "Drew box on screen${if (label.isNotBlank()) ": $label" else ""}"
                 onLog(msg)
                 ExecutionResult(true, msg)
             }
             "draw_arrow", "arrow", "point" -> {
+                ensureOverlayForDrawing()
                 val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
                 val ann = ScreenAnnotation(
                     kind = AnnotationKind.ARROW,
-                    x1 = action.x,
-                    y1 = action.y,
-                    x2 = action.x2,
-                    y2 = action.y2,
+                    x1 = if (action.x > 0f) action.x else 220f,
+                    y1 = if (action.y > 0f) action.y else 320f,
+                    x2 = if (action.x2 > 0f) action.x2 else 760f,
+                    y2 = if (action.y2 > 0f) action.y2 else 520f,
                     label = label,
                     colorHex = android.graphics.Color.parseColor("#FFAB40"),
                     normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
@@ -722,19 +788,113 @@ class AgentExecutor(
                 onLog(msg)
                 ExecutionResult(true, msg)
             }
-            "circle" -> {
+            "circle", "draw_circle" -> {
+                ensureOverlayForDrawing()
                 val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
                 val ann = ScreenAnnotation(
                     kind = AnnotationKind.CIRCLE,
-                    x1 = action.x,
-                    y1 = action.y,
-                    x2 = if (action.x2 > 0f) action.x2 else 75f,
+                    x1 = if (action.x > 0f) action.x else 500f,
+                    y1 = if (action.y > 0f) action.y else 460f,
+                    x2 = if (action.x2 > 0f) action.x2 else 180f,
                     label = label,
                     colorHex = android.graphics.Color.parseColor("#7C4DFF"),
                     normalized = action.x <= 1000f && action.y <= 1000f
                 )
                 AgentStateBus.setAnnotations(listOf(ann))
-                ExecutionResult(true, "Circled element on screen")
+                val msg = "Drew circle on screen${if (label.isNotBlank()) ": $label" else ""}"
+                onLog(msg)
+                ExecutionResult(true, msg)
+            }
+            "draw_line", "line" -> {
+                ensureOverlayForDrawing()
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                val ann = ScreenAnnotation(
+                    kind = AnnotationKind.LINE,
+                    x1 = if (action.x > 0f) action.x else 180f,
+                    y1 = if (action.y > 0f) action.y else 480f,
+                    x2 = if (action.x2 > 0f) action.x2 else 820f,
+                    y2 = if (action.y2 > 0f) action.y2 else 480f,
+                    label = label,
+                    colorHex = android.graphics.Color.parseColor("#64FFDA"),
+                    normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
+                )
+                AgentStateBus.setAnnotations(listOf(ann))
+                val msg = "Drew line on screen"
+                onLog(msg)
+                ExecutionResult(true, msg)
+            }
+            "draw_triangle", "triangle" -> {
+                ensureOverlayForDrawing()
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                AgentStateBus.setAnnotations(
+                    listOf(
+                        ScreenAnnotation(
+                            kind = AnnotationKind.TRIANGLE,
+                            x1 = if (action.x > 0f) action.x else 500f,
+                            y1 = if (action.y > 0f) action.y else 470f,
+                            x2 = if (action.x2 > 0f) action.x2 else 220f,
+                            label = label,
+                            colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                            normalized = true
+                        )
+                    )
+                )
+                ExecutionResult(true, "Drew triangle on screen").also { onLog(it.summary) }
+            }
+            "draw_star", "star" -> {
+                ensureOverlayForDrawing()
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                AgentStateBus.setAnnotations(
+                    listOf(
+                        ScreenAnnotation(
+                            kind = AnnotationKind.STAR,
+                            x1 = if (action.x > 0f) action.x else 500f,
+                            y1 = if (action.y > 0f) action.y else 470f,
+                            x2 = if (action.x2 > 0f) action.x2 else 220f,
+                            label = label,
+                            colorHex = android.graphics.Color.parseColor("#FFD54F"),
+                            normalized = true
+                        )
+                    )
+                )
+                ExecutionResult(true, "Drew star on screen").also { onLog(it.summary) }
+            }
+            "draw_heart", "heart" -> {
+                ensureOverlayForDrawing()
+                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+                AgentStateBus.setAnnotations(
+                    listOf(
+                        ScreenAnnotation(
+                            kind = AnnotationKind.HEART,
+                            x1 = if (action.x > 0f) action.x else 500f,
+                            y1 = if (action.y > 0f) action.y else 470f,
+                            x2 = if (action.x2 > 0f) action.x2 else 210f,
+                            label = label,
+                            colorHex = android.graphics.Color.parseColor("#FF5C8A"),
+                            normalized = true
+                        )
+                    )
+                )
+                ExecutionResult(true, "Drew heart on screen").also { onLog(it.summary) }
+            }
+            "draw_text", "text_overlay" -> {
+                ensureOverlayForDrawing()
+                val text = action.text.ifBlank { action.target.ifBlank { action.reason } }
+                AgentStateBus.setAnnotations(
+                    listOf(
+                        ScreenAnnotation(
+                            kind = AnnotationKind.TEXT,
+                            x1 = if (action.x > 0f) action.x else 500f,
+                            y1 = if (action.y > 0f) action.y else 440f,
+                            label = text,
+                            colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                            normalized = true
+                        )
+                    )
+                )
+                val msg = "Drew \"$text\" on screen"
+                onLog(msg)
+                ExecutionResult(true, msg)
             }
             "ask_user", "ask" -> {
                 val question = action.text.ifBlank { action.reason.ifBlank { "Need your confirmation on screen" } }
@@ -1104,13 +1264,117 @@ class AgentExecutor(
         return null
     }
 
+    private fun ensureOverlayForDrawing() {
+        if (OverlayService.canDrawOverlays(context)) {
+            OverlayService.startOverlay(context)
+        }
+    }
+
+    private fun parseDirectStopwatchCommand(raw: String): AgentAction? {
+        val lower = raw.trim().trim('"', '\'', '.', '!', '?').lowercase()
+        if (!lower.contains("stopwatch")) return null
+        val state = if (lower.contains("open") && !lower.contains("start") && !lower.contains("run")) "open" else "start"
+        return AgentAction(action = "open_stopwatch", state = state)
+    }
+
+    private fun parseDirectFinderCommand(raw: String): AgentAction? {
+        val lower = raw.trim().trim('"', '\'', '.', '!', '?').lowercase()
+        return if (lower in setOf("finder", "open finder", "launch finder", "samsung finder", "open samsung finder", "s finder", "open s finder")) {
+            AgentAction(action = "open_finder")
+        } else null
+    }
+
+    private fun parseDirectPlayStoreCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val patterns = listOf(
+            Regex("""(?i)^(?:search|find)\s+(.+?)\s+(?:on|in)\s+(?:the\s+)?play\s*store$"""),
+            Regex("""(?i)^search\s+(?:the\s+)?play\s*store\s+for\s+(.+)$"""),
+            Regex("""(?i)^install\s+(.+?)\s+from\s+(?:the\s+)?play\s*store$""")
+        )
+        for (p in patterns) {
+            p.matchEntire(cleaned)?.let { m ->
+                val q = m.groupValues[1].trim()
+                if (q.isNotEmpty()) return AgentAction(action = "play_store", target = q)
+            }
+        }
+        return null
+    }
+
+    private fun parseDirectDrawCommand(raw: String): AgentAction? {
+        val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
+        val m = Regex("""(?i)^draw\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+(?:the\s+)?screen)?$""").matchEntire(cleaned)
+            ?: return null
+        val content = m.groupValues[1].trim()
+        val lower = content.lowercase()
+        return when {
+            lower == "circle" || lower == "ring" -> AgentAction(action = "draw_circle", x = 500f, y = 460f, x2 = 180f)
+            lower == "box" || lower == "square" || lower == "rectangle" -> AgentAction(action = "draw_box", x = 220f, y = 360f, x2 = 780f, y2 = 580f)
+            lower == "arrow" -> AgentAction(action = "draw_arrow", x = 220f, y = 340f, x2 = 760f, y2 = 560f)
+            lower == "line" -> AgentAction(action = "draw_line", x = 180f, y = 480f, x2 = 820f, y2 = 480f)
+            lower == "triangle" -> AgentAction(action = "draw_triangle", x = 500f, y = 470f, x2 = 220f)
+            lower == "star" -> AgentAction(action = "draw_star", x = 500f, y = 470f, x2 = 220f)
+            lower == "heart" -> AgentAction(action = "draw_heart", x = 500f, y = 470f, x2 = 210f)
+            else -> {
+                val evaluated = evaluateMathExpression(content)
+                val label = if (evaluated != null) "$content = $evaluated" else content
+                AgentAction(action = "draw_text", text = label, x = 500f, y = 440f)
+            }
+        }
+    }
+
+    /** Safely evaluates simple arithmetic expressions like "400 + 200" or "(12 * 5) / 2". */
+    private fun evaluateMathExpression(expr: String): String? {
+        val cleaned = expr.replace('×', '*').replace('÷', '/').replace(Regex("""(?i)(\d)\s*x\s*(\d)"""), "$1*$2")
+        if (!Regex("""^[0-9+\-*/().\s]+$""").matches(cleaned)) return null
+        if (!cleaned.any { it in "+-*/" }) return null
+        val s = cleaned.replace(" ", "")
+        var pos = 0
+        fun parseExpr(): Double? {
+            fun parseTerm(): Double? {
+                fun parseFactor(): Double? {
+                    if (pos >= s.length) return null
+                    if (s[pos] == '+') { pos++; return parseFactor() }
+                    if (s[pos] == '-') { pos++; return parseFactor()?.let { -it } }
+                    if (s[pos] == '(') {
+                        pos++
+                        val v = parseExpr() ?: return null
+                        if (pos >= s.length || s[pos] != ')') return null
+                        pos++
+                        return v
+                    }
+                    val start = pos
+                    while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
+                    return if (pos > start) s.substring(start, pos).toDoubleOrNull() else null
+                }
+                var v = parseFactor() ?: return null
+                while (pos < s.length && (s[pos] == '*' || s[pos] == '/')) {
+                    val op = s[pos++]
+                    val rhs = parseFactor() ?: return null
+                    v = if (op == '*') v * rhs else if (rhs != 0.0) v / rhs else return null
+                }
+                return v
+            }
+            var v = parseTerm() ?: return null
+            while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
+                val op = s[pos++]
+                val rhs = parseTerm() ?: return null
+                v = if (op == '+') v + rhs else v - rhs
+            }
+            return v
+        }
+        val result = parseExpr() ?: return null
+        if (pos != s.length || !result.isFinite()) return null
+        return if (result % 1.0 == 0.0) result.toLong().toString() else String.format(Locale.US, "%.4f", result).trimEnd('0').trimEnd('.')
+    }
+
     private fun parseDirectFindAppCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
         if (lower.contains("movie") || lower.contains("video") || lower.contains("song") ||
             lower.contains("photo") || lower.contains("pdf") || lower.contains("youtube") ||
             lower.contains("vidmate") || lower.contains("moviebox") || lower.contains("telegram") ||
-            lower.contains("alarm") || lower.contains("timer") || lower.contains(" and ")
+            lower.contains("alarm") || lower.contains("timer") || lower.contains("stopwatch") ||
+            lower.contains("play store") || lower.contains("playstore") || lower.contains(" and ")
         ) return null
         val m = Regex("""(?i)^(?:find|search\s+for|search\s+app|find\s+app|find\s+me|where\s+is)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
             .matchEntire(cleaned) ?: return null
@@ -1119,23 +1383,18 @@ class AgentExecutor(
         return AgentAction(action = "find_app", target = query)
     }
 
+    /** Only routes explicit music/Poweramp requests to Poweramp (never bare "play" or games/easter eggs). */
     private fun parseDirectMusicCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
         if (lower.contains("youtube") || lower.contains("vidmate") || lower.contains("spotify") ||
-            lower.contains("game") || lower.contains("offline") || lower.contains("watersort") ||
-            lower.contains("water sort") || lower.contains("puzzle") || lower.contains("subway") ||
-            lower.contains("surfer") || lower.contains("farmer") || lower.contains("10000") ||
-            lower.contains("10,000") || lower.contains("movie") || lower.contains("timer") ||
-            lower.contains("alarm") || lower.contains("video")
+            lower.contains("game") || lower.contains("easter") || lower.contains("android")
         ) return null
         return when {
-            lower in listOf("play music", "start music", "resume music", "open music", "play my music", "play song", "play songs", "play") ->
+            lower in listOf("play music", "start music", "resume music", "open music", "play my music") ->
                 AgentAction("play_music", target = "")
             lower.startsWith("play music ") ->
                 AgentAction("play_music", target = cleaned.substring(11).trim())
-            lower.startsWith("play song ") ->
-                AgentAction("play_music", target = cleaned.substring(10).trim())
             lower.startsWith("play ") && lower.contains("poweramp") ->
                 AgentAction("play_music", target = cleaned.substring(5).trim())
             else -> null
@@ -1186,7 +1445,7 @@ class AgentExecutor(
     internal fun parseDirectSimpleCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
-        if (lower.contains("timer") || lower.contains("alarm")) return null
+        if (lower.contains("timer") || lower.contains("alarm") || lower.contains("stopwatch")) return null
         return when {
             lower in listOf("lock", "lock screen", "lock phone", "lock device") ->
                 AgentAction("lock_screen")

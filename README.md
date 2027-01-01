@@ -125,16 +125,16 @@ adb shell am broadcast \
 
 ## 🎯 Example Commands
 
-- `"open Gallery"` → launches Samsung Gallery directly (never clicks a home-screen Gemini widget).
-- `"find WhatsApp"` → searches via **Samsung Finder** (app-drawer search fallback, then Play Store — never Google web search).
-- `"start a 10-minute timer"` → starts a 10m timer directly in **Clock**.
+- `"open Gallery"` / `"open Google Photos"` → launches Samsung Gallery or Google Photos directly (never clicks a home-screen Gemini widget).
+- `"open YouTube Morphe"` → punctuation-insensitive fuzzy matching launches `app.morphe.android.youtube` directly (never jumps to Play Store).
+- `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or One UI App Drawer Search bar below (never opens Play Store).
+- `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts the stopwatch or timer (never searches Google).
+- `"draw 400 + 200 on the screen"` / `"draw a star"` / `"draw a heart"` → draws bold glowing math cards (`400 + 200 = 600`) and shapes directly on the overlay.
 - `"set continuous alarms from 4 am to 10 am with an interval of 5 minutes, repeating every day"` → creates all daily alarms automatically via Clock.
 - `"play 10,000 offline games"` / `"play watersort puzzle"` → launches the game and starts **Puzzle / WaterSort** Game Mode automatically.
 - `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
-- `"Open Samsung Gallery, go to Camera, select top 4 photos in reverse order, create PDF, share via WhatsApp to <contact>"`
-- `"play music"` or `"play <song name>"` → opens and plays directly in **Poweramp**.
-- `"turn on mobile hotspot"` / `"turn on mobile data"` / `"toggle flashlight"`
-- Enable **Game Mode** → plays *Subway Surfers* in **Turbo Reflex**, *Water Sort / Offline Games* in **Puzzle / WaterSort**, or any game via **AI Vision**.
+- `"play music"` → opens Poweramp only when explicitly asked for music or Poweramp.
+- **Swipe the bottom dock** (`Home` | `Widgets` | `Settings`) left/right to smoothly glide between views, and design custom home-screen widgets integrated with **Google Apps** & **Samsung Apps** inside the **Widgets** tab.
 
 ---
 

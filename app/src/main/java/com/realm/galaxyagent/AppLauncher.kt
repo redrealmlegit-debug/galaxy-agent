@@ -28,9 +28,18 @@ class AppLauncher(private val context: Context) {
         private val PACKAGE_ALIASES = mapOf(
             "youtube" to "com.google.android.youtube",
             "yt" to "com.google.android.youtube",
+            "youtube morphe" to "app.morphe.android.youtube",
+            "youtube morph" to "app.morphe.android.youtube",
+            "morphe youtube" to "app.morphe.android.youtube",
+            "morphe" to "app.morphe.android.youtube",
+            "yt morphe" to "app.morphe.android.youtube",
+            "youtube revanced" to "app.revanced.android.youtube",
+            "revanced" to "app.revanced.android.youtube",
             "youtube music" to "com.google.android.apps.youtube.music",
             "chrome" to "com.android.chrome",
             "gmail" to "com.google.android.gm",
+            "drive" to "com.google.android.apps.docs",
+            "google drive" to "com.google.android.apps.docs",
             "maps" to "com.google.android.apps.maps",
             "google maps" to "com.google.android.apps.maps",
             "play store" to "com.android.vending",
@@ -43,12 +52,15 @@ class AppLauncher(private val context: Context) {
             "gallery" to "com.sec.android.gallery3d",
             "samsung gallery" to "com.sec.android.gallery3d",
             "photos" to "com.google.android.apps.photos",
+            "google photos" to "com.google.android.apps.photos",
             "files" to "com.sec.android.app.myfiles",
+            "my files" to "com.sec.android.app.myfiles",
             "calculator" to "com.sec.android.app.popupcalculator",
             "clock" to "com.sec.android.app.clockpackage",
             "samsung clock" to "com.sec.android.app.clockpackage",
             "timer" to "com.sec.android.app.clockpackage",
             "alarm" to "com.sec.android.app.clockpackage",
+            "stopwatch" to "com.sec.android.app.clockpackage",
             "calendar" to "com.samsung.android.calendar",
             "contacts" to "com.samsung.android.app.contacts",
             "phone" to "com.samsung.android.dialer",
@@ -133,15 +145,16 @@ class AppLauncher(private val context: Context) {
         return result
     }
 
-    /** Launches the app or system settings screen best matching [rawQuery], falling back to Finder. */
+    /** Launches the app or system settings screen best matching [rawQuery] without jumping to Play Store. */
     fun openApp(rawQuery: String): AppLaunchResult {
         val query = normalizeQuery(rawQuery)
         if (query.isEmpty()) {
             return AppLaunchResult(false, "App name is empty")
         }
         val lower = query.lowercase()
+        val cleanLower = lower.replace(Regex("""[,;:!?'"]+"""), " ").replace(Regex("""\s+"""), " ").trim()
 
-        SETTINGS_ACTIONS[lower]?.let { action ->
+        SETTINGS_ACTIONS[cleanLower]?.let { action ->
             return startSettingsAction(action, query)
         }
 
@@ -150,17 +163,31 @@ class AppLauncher(private val context: Context) {
             if (direct.success) return direct
         }
 
-        if (lower == "moviebox" || lower == "movie box") {
+        if (cleanLower == "finder" || cleanLower == "samsung finder" || cleanLower == "s finder") {
+            return if (launchSamsungFinderPackage()) {
+                AppLaunchResult(true, "Opened Samsung Finder", "com.samsung.android.app.galaxyfinder")
+            } else {
+                AppLaunchResult(false, "Samsung Finder package not launchable directly")
+            }
+        }
+
+        if (cleanLower == "moviebox" || cleanLower == "movie box") {
             val res = openMovieBox()
             if (res.success) return res
         }
 
-        PACKAGE_ALIASES[lower]?.let { aliasPkg ->
+        if (cleanLower.contains("youtube") && (cleanLower.contains("morph") || cleanLower.contains("revanced"))) {
+            val pkg = if (cleanLower.contains("revanced")) "app.revanced.android.youtube" else "app.morphe.android.youtube"
+            val res = tryLaunchPackage(pkg, query)
+            if (res.success) return res
+        }
+
+        PACKAGE_ALIASES[cleanLower]?.let { aliasPkg ->
             val aliasLaunch = tryLaunchPackage(aliasPkg, query)
             if (aliasLaunch.success) return aliasLaunch
         }
 
-        if (lower == "gallery" || lower == "samsung gallery") {
+        if (cleanLower == "gallery" || cleanLower == "samsung gallery") {
             val catIntent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_APP_GALLERY)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -174,14 +201,14 @@ class AppLauncher(private val context: Context) {
             }
         }
 
-        val firstAttempt = resolvePackageFromCache(query, buildCache(forceRefresh = false))
-            ?: resolvePackageFromCache(query, buildCache(forceRefresh = true))
+        val firstAttempt = resolvePackageFromCache(cleanLower, buildCache(forceRefresh = false))
+            ?: resolvePackageFromCache(cleanLower, buildCache(forceRefresh = true))
         if (firstAttempt != null) {
             val (label, pkg) = firstAttempt
             return tryLaunchPackage(pkg, label)
         }
 
-        return fallbackFinder(query)
+        return AppLaunchResult(false, "App '$query' not found among installed apps")
     }
 
     fun openSettingsScreen(rawTarget: String): AppLaunchResult {
@@ -292,7 +319,8 @@ class AppLauncher(private val context: Context) {
     }
 
     private fun resolvePackageFromCache(query: String, cache: Map<String, String>): Pair<String, String>? {
-        val lower = query.lowercase()
+        val lower = query.lowercase().replace(Regex("""[,;:!?'"]+"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val tokens = lower.split(' ').filter { it.length >= 2 }
         val wantsAssistantOrWidget = lower.contains("gemini") || lower.contains("bard") || lower.contains("bixby") || lower.contains("widget") || lower.contains("google")
         val filtered = if (wantsAssistantOrWidget) {
             cache.entries.toList()
@@ -303,7 +331,7 @@ class AppLauncher(private val context: Context) {
                     !p.contains("intelligence") && !p.contains("googlequicksearchbox")
             }.ifEmpty { cache.entries.toList() }
         }
-        filtered.firstOrNull { it.key.equals(query, ignoreCase = true) }?.let {
+        filtered.firstOrNull { it.key.equals(lower, ignoreCase = true) }?.let {
             return it.key to it.value
         }
         filtered
@@ -311,9 +339,20 @@ class AppLauncher(private val context: Context) {
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
         filtered
-            .filter { it.key.contains(query, ignoreCase = true) }
+            .filter { it.key.lowercase().contains(lower) || it.value.lowercase().contains(lower) }
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
+        if (tokens.isNotEmpty()) {
+            filtered
+                .map { entry ->
+                    val hay = "${entry.key.lowercase()} ${entry.value.lowercase()}"
+                    val matched = tokens.count { hay.contains(it) }
+                    entry to matched
+                }
+                .filter { it.second == tokens.size }
+                .minByOrNull { it.first.key.length }
+                ?.let { return it.first.key to it.first.value }
+        }
         return null
     }
 
@@ -508,8 +547,29 @@ class AppLauncher(private val context: Context) {
 
     private fun launchSamsungFinderPackage(): Boolean {
         val finderPkg = "com.samsung.android.app.galaxyfinder"
+        val pm = context.packageManager
+        val discovered = try {
+            val probe = Intent(Intent.ACTION_MAIN).setPackage(finderPkg)
+            pm.queryIntentActivities(probe, 0).mapNotNull { ri ->
+                val cls = ri.activityInfo?.name ?: return@mapNotNull null
+                Intent(Intent.ACTION_MAIN).apply {
+                    component = ComponentName(finderPkg, cls)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
         val candidates = listOfNotNull(
-            context.packageManager.getLaunchIntentForPackage(finderPkg)?.apply {
+            pm.getLaunchIntentForPackage(finderPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent().apply {
+                component = ComponentName(finderPkg, "$finderPkg.FinderActivity")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent().apply {
+                component = ComponentName(finderPkg, "$finderPkg.search.SearchActivity")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
             Intent(Intent.ACTION_MAIN).apply {
@@ -521,11 +581,11 @@ class AppLauncher(private val context: Context) {
                 `package` = finderPkg
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
-            Intent().apply {
-                component = ComponentName(finderPkg, "$finderPkg.FinderActivity")
+            Intent("com.samsung.android.app.galaxyfinder.action.LAUNCH_FINDER").apply {
+                `package` = finderPkg
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        )
+        ) + discovered
         for (intent in candidates) {
             try {
                 context.startActivity(intent)
@@ -537,23 +597,66 @@ class AppLauncher(private val context: Context) {
         return false
     }
 
+    /** Opens Samsung Finder directly by package, or via One UI App Drawer Search bar. Never opens Play Store. */
+    suspend fun openFinderOnly(): AppLaunchResult {
+        if (launchSamsungFinderPackage()) {
+            return AppLaunchResult(true, "Opened Samsung Finder", "com.samsung.android.app.galaxyfinder")
+        }
+        val svc = AgentAccessibilityService.instance
+            ?: return AppLaunchResult(false, "Samsung Finder could not be launched directly (enable Accessibility for App Drawer search fallback)")
+        svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        SystemClock.sleep(500)
+        val dm = svc.resources.displayMetrics
+        svc.swipe(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.widthPixels * 0.5f, dm.heightPixels * 0.25f, 260L)
+        SystemClock.sleep(650)
+        val clicked = svc.findAndClickAny(listOf("Search", "Search apps", "Finder"), skipEditable = false)
+        return if (clicked) {
+            AppLaunchResult(true, "Opened Finder via App Drawer Search")
+        } else {
+            AppLaunchResult(false, "Opened App Drawer, but could not locate the Search bar below")
+        }
+    }
+
+    /** Opens Samsung Clock (or system Clock), switches to Stopwatch tab, and optionally taps Start. Never searches Google. */
+    suspend fun openStopwatch(autoStart: Boolean): AppLaunchResult {
+        val opened = openClock()
+        if (!opened.success) return opened
+        val svc = AgentAccessibilityService.instance
+            ?: return AppLaunchResult(true, "Opened Clock (enable Accessibility to open Stopwatch & press Start automatically)")
+        SystemClock.sleep(900)
+        svc.findAndClickAny(listOf("Stopwatch"), skipEditable = true)
+        if (autoStart) {
+            SystemClock.sleep(450)
+            val started = svc.findAndClickAny(listOf("Start"), skipEditable = true)
+            return if (started) {
+                AppLaunchResult(true, "Started Stopwatch in Clock", opened.packageName)
+            } else {
+                AppLaunchResult(true, "Opened Stopwatch in Clock (tap Start if needed)", opened.packageName)
+            }
+        }
+        return AppLaunchResult(true, "Opened Stopwatch in Clock", opened.packageName)
+    }
+
     /**
      * Finds an app using Samsung Finder by package -> One UI app-drawer bottom search bar
-     * -> Play Store search fallback. NEVER falls back to Google web search.
+     * -> Play Store search fallback (ONLY if neither Finder nor App Drawer search works).
      */
     suspend fun findApp(query: String): AppLaunchResult {
         val clean = query.trim()
         if (clean.isEmpty()) return AppLaunchResult(false, "App name is empty")
 
+        // First try launching if it's already installed!
+        val direct = openApp(clean)
+        if (direct.success) return direct
+
         var finderOpened = launchSamsungFinderPackage()
         val svc = AgentAccessibilityService.instance
 
         if (!finderOpened && svc != null) {
-            // Try opening the app drawer from Home and tapping the Search bar below.
             svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             SystemClock.sleep(500)
             val dm = svc.resources.displayMetrics
-            svc.swipe(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.widthPixels * 0.5f, dm.heightPixels * 0.28f, 260L)
+            svc.swipe(dm.widthPixels * 0.5f, dm.heightPixels * 0.78f, dm.widthPixels * 0.5f, dm.heightPixels * 0.25f, 260L)
             SystemClock.sleep(650)
             finderOpened = svc.findAndClickAny(listOf("Search", "Search apps", "Finder"), skipEditable = false)
             if (finderOpened) {
@@ -588,11 +691,11 @@ class AppLauncher(private val context: Context) {
         }
     }
 
-    /** Synchronous Finder fallback used by openApp(): Samsung Finder package first, then Play Store (never Google). */
+    /** Synchronous Finder helper: tries Samsung Finder package only (never opens Play Store unexpectedly). */
     private fun fallbackFinder(query: String): AppLaunchResult {
         val launchedFinder = launchSamsungFinderPackage()
         if (!launchedFinder) {
-            return openPlayStoreSearch(query)
+            return AppLaunchResult(false, "Could not launch Samsung Finder for '$query'")
         }
 
         val svc = AgentAccessibilityService.instance
