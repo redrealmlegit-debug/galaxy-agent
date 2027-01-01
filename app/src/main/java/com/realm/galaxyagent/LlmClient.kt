@@ -44,22 +44,38 @@ class LlmClient(
         const val PREF_GEMINI_MODEL = "gemini_model"
         const val PREF_LOCAL_ENDPOINT = "local_endpoint"
         const val PREF_MODEL_URL = "model_url"
+        const val PREF_USE_VISION = "use_vision"
+        const val PREF_LIVE_INTERVAL_SEC = "live_interval_sec"
+        const val PREF_LIVE_AUTO_ACT = "live_auto_act"
+        const val PREF_LIVE_GOAL = "live_goal"
 
         const val DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val FALLBACK_GEMINI_MODEL = "gemini-3.1-flash-lite"
 
-        private val SYSTEM_PROMPT = """
-            You are a Samsung Galaxy Android UI automation agent.
-            Respond with ONLY one compact JSON object and no markdown or explanation:
-            {"action":"open_app|open_settings|tap|type|swipe|scroll_down|scroll_up|back|home|recents|notifications|quick_settings|power_dialog|lock_screen|screenshot|split_screen|done","target":"","x":0,"y":0,"x2":0,"y2":0,"text":""}
-            Examples:
-            - "open YouTube" -> {"action":"open_app","target":"YouTube"}
-            - "open wifi settings" -> {"action":"open_settings","target":"wifi"}
-            - "lock screen" -> {"action":"lock_screen"}
-            - "go home" -> {"action":"home"}
-            - "scroll down" -> {"action":"scroll_down"}
-            - "tap Search" -> {"action":"tap","target":"Search"}
+        private val AGENT_SYSTEM_PROMPT = """
+            You are GalaxyAgent, an autonomous Samsung Galaxy Android UI automation agent.
+            You operate step-by-step. Return ONLY ONE compact JSON object per step (no markdown, no explanation):
+            {"action":"open_app|open_settings|toggle_setting|tap|type|press_enter|swipe|scroll_down|scroll_up|back|home|recents|notifications|quick_settings|power_dialog|lock_screen|screenshot|split_screen|wait|done|fail","target":"","state":"on|off|toggle","text":"","submit":false,"x":0,"y":0,"x2":0,"y2":0,"reason":""}
+
+            Rules:
+            - To turn on/off Mobile Hotspot, Wi-Fi, Bluetooth, Flashlight, Mobile Data, Airplane mode, or DND: ALWAYS use "toggle_setting" with target="hotspot|wifi|bluetooth|flashlight|mobile_data|airplane|dnd" and state="on|off|toggle". Do NOT just use open_settings.
+            - For multi-step tasks like "open WhatsApp and send hello to Rahul":
+              Step 1: open_app target="WhatsApp"
+              Step 2: tap target="Search" (or search icon)
+              Step 3: type text="Rahul" submit=false
+              Step 4: tap target="Rahul" (click the matching contact row, NOT the search bar)
+              Step 5: type target="Message" text="hello" submit=false
+              Step 6: tap target="Send"
+              Step 7: done text="Sent 'hello' to Rahul on WhatsApp"
+            - Check the previous action history and current screen nodes/screenshot carefully. Never repeat the exact same failed action blindly.
+            - When the user's goal is completely achieved, respond with {"action":"done","text":"short confirmation"}.
+            - If impossible (e.g. contact not found or permission blocked), respond with {"action":"fail","text":"clear reason"}.
+        """.trimIndent()
+
+        private val LIVE_WATCH_PROMPT = """
+            You are GalaxyAgent Live, a real-time screen assistant like Gemini Live.
+            Observe the user's phone screen (screenshot and/or UI nodes) and respond with ONE short, helpful sentence (max 18 words) summarizing what's on screen or guiding the next action toward the user's goal. Plain text only.
         """.trimIndent()
     }
 
@@ -80,16 +96,29 @@ class LlmClient(
         return raw.ifEmpty { DEFAULT_LOCAL_ENDPOINT }
     }
 
+    fun getSavedUseVision(): Boolean = prefs.getBoolean(PREF_USE_VISION, true)
+
+    fun getSavedLiveIntervalSec(): Int = prefs.getInt(PREF_LIVE_INTERVAL_SEC, 4).coerceIn(2, 15)
+
+    fun getSavedLiveAutoAct(): Boolean = prefs.getBoolean(PREF_LIVE_AUTO_ACT, false)
+
+    fun getSavedLiveGoal(): String = prefs.getString(PREF_LIVE_GOAL, "") ?: ""
+
     fun cleanApiKey(raw: String): String = raw.filterNot { it.isWhitespace() }
 
-    suspend fun ask(
-        userCommand: String,
+    /** Requests the next single action in a multi-step autonomous execution loop. */
+    suspend fun askNextStep(
+        goal: String,
+        stepNumber: Int,
+        maxSteps: Int,
+        history: List<String>,
         screenContext: String,
+        screenshotBase64: String? = null,
         modeOverride: LlmMode? = null,
         apiKeyOverride: String? = null,
         localEndpointOverride: String? = null,
         geminiModelOverride: String? = null,
-        timeoutMs: Int = 20000
+        timeoutMs: Int = 22000
     ): LlmResult = withContext(Dispatchers.IO) {
         val mode = modeOverride ?: getSavedMode()
         val apiKey = cleanApiKey(apiKeyOverride ?: getSavedGeminiKey())
@@ -97,9 +126,16 @@ class LlmClient(
         val localEndpoint = (localEndpointOverride ?: getSavedLocalEndpoint()).trim().ifEmpty { DEFAULT_LOCAL_ENDPOINT }
 
         val userMessage = buildString {
-            append("User command: ").append(userCommand.trim())
+            append("Goal: ").append(goal.trim()).append('\n')
+            append("Step: ").append(stepNumber).append(" of ").append(maxSteps).append('\n')
+            if (history.isNotEmpty()) {
+                append("Previous steps:\n")
+                history.takeLast(8).forEach { append("- ").append(it).append('\n') }
+            }
             if (screenContext.isNotBlank()) {
-                append("\nCurrent screen nodes:\n").append(screenContext)
+                append("Current screen:\n").append(screenContext)
+            } else {
+                append("Current screen: (no accessibility nodes available)")
             }
         }
 
@@ -108,9 +144,50 @@ class LlmClient(
             apiKey = apiKey,
             geminiModel = geminiModel,
             localEndpoint = localEndpoint,
-            systemPrompt = SYSTEM_PROMPT,
+            systemPrompt = AGENT_SYSTEM_PROMPT,
             userMessage = userMessage,
+            screenshotBase64 = if (mode == LlmMode.GEMINI) screenshotBase64 else null,
+            expectJson = true,
             timeoutMs = timeoutMs
+        )
+    }
+
+    /** Sends a continuous Gemini Live-style screen update and returns concise guidance text. */
+    suspend fun askLiveGuidance(
+        goal: String,
+        screenContext: String,
+        screenshotBase64: String?,
+        modeOverride: LlmMode? = null,
+        apiKeyOverride: String? = null,
+        localEndpointOverride: String? = null,
+        geminiModelOverride: String? = null
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = modeOverride ?: getSavedMode()
+        val apiKey = cleanApiKey(apiKeyOverride ?: getSavedGeminiKey())
+        val geminiModel = (geminiModelOverride ?: getSavedGeminiModel()).trim().ifEmpty { DEFAULT_GEMINI_MODEL }
+        val localEndpoint = (localEndpointOverride ?: getSavedLocalEndpoint()).trim().ifEmpty { DEFAULT_LOCAL_ENDPOINT }
+
+        val userMessage = buildString {
+            if (goal.isNotBlank()) {
+                append("User goal: ").append(goal.trim()).append('\n')
+            } else {
+                append("User goal: Provide brief live assistance based on what is currently visible.\n")
+            }
+            if (screenContext.isNotBlank()) {
+                append("Screen nodes:\n").append(screenContext.take(4000))
+            }
+        }
+
+        request(
+            mode = mode,
+            apiKey = apiKey,
+            geminiModel = geminiModel,
+            localEndpoint = localEndpoint,
+            systemPrompt = LIVE_WATCH_PROMPT,
+            userMessage = userMessage,
+            screenshotBase64 = if (mode == LlmMode.GEMINI) screenshotBase64 else null,
+            expectJson = false,
+            timeoutMs = 15000
         )
     }
 
@@ -127,6 +204,8 @@ class LlmClient(
             localEndpoint = localEndpoint.trim().ifEmpty { DEFAULT_LOCAL_ENDPOINT },
             systemPrompt = "Reply with ONLY: {\"action\":\"done\",\"text\":\"ok\"}",
             userMessage = "Connection test",
+            screenshotBase64 = null,
+            expectJson = true,
             timeoutMs = 8000
         )
     }
@@ -138,6 +217,8 @@ class LlmClient(
         localEndpoint: String,
         systemPrompt: String,
         userMessage: String,
+        screenshotBase64: String?,
+        expectJson: Boolean,
         timeoutMs: Int
     ): LlmResult {
         val targets = when (mode) {
@@ -175,14 +256,14 @@ class LlmClient(
 
         val body = when (mode) {
             LlmMode.LOCAL -> buildLocalPayload(systemPrompt, userMessage)
-            LlmMode.GEMINI -> buildGeminiPayload(systemPrompt, userMessage)
+            LlmMode.GEMINI -> buildGeminiPayload(systemPrompt, userMessage, screenshotBase64, expectJson)
         }
 
         var lastResult = LlmResult(success = false, error = "No endpoints attempted")
         for (ep in targets) {
             val start = System.currentTimeMillis()
             val safeLabel = if (mode == LlmMode.GEMINI) ep.substringAfterLast('/') else ep
-            Log.i(TAG, "POST $mode -> $safeLabel")
+            Log.i(TAG, "POST $mode -> $safeLabel (vision=${!screenshotBase64.isNullOrBlank()})")
             var conn: HttpURLConnection? = null
             try {
                 val url = URL(ep)
@@ -213,7 +294,6 @@ class LlmClient(
                         endpoint = safeLabel,
                         latencyMs = latency
                     )
-                    // Do not waste retries on invalid API keys or bad requests.
                     if (mode == LlmMode.GEMINI && code in listOf(400, 401, 403)) {
                         return lastResult
                     }
@@ -292,14 +372,29 @@ class LlmClient(
             .toString()
     }
 
-    private fun buildGeminiPayload(systemPrompt: String, userMessage: String): String {
-        val systemPart = JSONObject().put("text", systemPrompt)
-        val systemInstruction = JSONObject().put("parts", JSONArray().put(systemPart))
-        val userPart = JSONObject().put("text", userMessage)
-        val content = JSONObject().put("role", "user").put("parts", JSONArray().put(userPart))
-        val generationConfig = JSONObject()
-            .put("temperature", 0.0)
-            .put("responseMimeType", "application/json")
+    private fun buildGeminiPayload(
+        systemPrompt: String,
+        userMessage: String,
+        screenshotBase64: String?,
+        expectJson: Boolean
+    ): String {
+        val systemInstruction = JSONObject()
+            .put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+
+        val parts = JSONArray().apply {
+            put(JSONObject().put("text", userMessage))
+            if (!screenshotBase64.isNullOrBlank()) {
+                val inline = JSONObject()
+                    .put("mimeType", "image/jpeg")
+                    .put("data", screenshotBase64)
+                put(JSONObject().put("inlineData", inline))
+            }
+        }
+        val content = JSONObject().put("role", "user").put("parts", parts)
+        val generationConfig = JSONObject().put("temperature", if (expectJson) 0.0 else 0.3)
+        if (expectJson) {
+            generationConfig.put("responseMimeType", "application/json")
+        }
         return JSONObject()
             .put("systemInstruction", systemInstruction)
             .put("contents", JSONArray().put(content))

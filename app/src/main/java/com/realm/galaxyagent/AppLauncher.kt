@@ -1,6 +1,7 @@
 package com.realm.galaxyagent
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ResolveInfo
@@ -31,6 +32,7 @@ class AppLauncher(private val context: Context) {
             "google maps" to "com.google.android.apps.maps",
             "play store" to "com.android.vending",
             "whatsapp" to "com.whatsapp",
+            "whatsapp business" to "com.whatsapp.w4b",
             "telegram" to "org.telegram.messenger",
             "instagram" to "com.instagram.android",
             "spotify" to "com.spotify.music",
@@ -56,14 +58,21 @@ class AppLauncher(private val context: Context) {
             "battery" to Settings.ACTION_BATTERY_SAVER_SETTINGS,
             "apps" to Settings.ACTION_APPLICATION_SETTINGS,
             "accessibility" to Settings.ACTION_ACCESSIBILITY_SETTINGS,
-            "accessibility settings" to Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "accessibility settings" to Settings.ACTION_ACCESSIBILITY_SETTINGS,
+            "mobile data" to Settings.ACTION_DATA_ROAMING_SETTINGS,
+            "network" to Settings.ACTION_WIRELESS_SETTINGS,
+            "hotspot" to "android.settings.TETHER_SETTINGS",
+            "mobile hotspot" to "android.settings.TETHER_SETTINGS",
+            "tethering" to "android.settings.TETHER_SETTINGS",
+            "airplane" to Settings.ACTION_AIRPLANE_MODE_SETTINGS,
+            "airplane mode" to Settings.ACTION_AIRPLANE_MODE_SETTINGS,
+            "dnd" to Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS
         )
     }
 
     @Volatile
     private var labelCache: Map<String, String>? = null
 
-    /** Builds a label -> package map from launchable activities. */
     private fun buildCache(forceRefresh: Boolean = false): Map<String, String> {
         if (!forceRefresh) {
             labelCache?.let { return it }
@@ -93,7 +102,7 @@ class AppLauncher(private val context: Context) {
         return result
     }
 
-    /** Launches the app or system settings screen best matching [rawQuery]. */
+    /** Launches the app or system settings screen best matching [rawQuery], falling back to Finder. */
     fun openApp(rawQuery: String): AppLaunchResult {
         val query = normalizeQuery(rawQuery)
         if (query.isEmpty()) {
@@ -101,24 +110,20 @@ class AppLauncher(private val context: Context) {
         }
         val lower = query.lowercase()
 
-        // 1. Direct settings intent shortcuts.
         SETTINGS_ACTIONS[lower]?.let { action ->
             return startSettingsAction(action, query)
         }
 
-        // 2. Direct package name launch (e.g. "com.google.android.youtube").
         if (query.contains('.') && !query.contains(' ')) {
             val direct = tryLaunchPackage(query, query)
             if (direct.success) return direct
         }
 
-        // 3. Well-known package alias if installed.
         PACKAGE_ALIASES[lower]?.let { aliasPkg ->
             val aliasLaunch = tryLaunchPackage(aliasPkg, query)
             if (aliasLaunch.success) return aliasLaunch
         }
 
-        // 4. Match against installed app labels (refresh once on miss).
         val firstAttempt = resolvePackageFromCache(query, buildCache(forceRefresh = false))
             ?: resolvePackageFromCache(query, buildCache(forceRefresh = true))
         if (firstAttempt != null) {
@@ -126,7 +131,6 @@ class AppLauncher(private val context: Context) {
             return tryLaunchPackage(pkg, label)
         }
 
-        // 5. Fallback to Samsung Finder if available and accessibility is connected.
         return fallbackFinder(query)
     }
 
@@ -135,6 +139,39 @@ class AppLauncher(private val context: Context) {
         val action = SETTINGS_ACTIONS[lower] ?: Settings.ACTION_SETTINGS
         val label = if (lower.isEmpty()) "Settings" else rawTarget.trim()
         return startSettingsAction(action, label)
+    }
+
+    /** Opens the most direct Mobile Hotspot / Tethering control screen available (Samsung One UI first). */
+    fun openHotspotSettings(): AppLaunchResult {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName("com.android.settings", "com.samsung.android.settings.wifi.mobileap.WifiApSettings")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent().apply {
+                component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("android.settings.TETHER_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                Log.i(TAG, "Opened hotspot settings via ${intent.component ?: intent.action}")
+                return AppLaunchResult(true, "Opened Mobile Hotspot settings")
+            } catch (_: Exception) {
+                // Try next candidate.
+            }
+        }
+        return AppLaunchResult(false, "Could not open Mobile Hotspot settings")
     }
 
     private fun startSettingsAction(action: String, label: String): AppLaunchResult {
@@ -159,24 +196,17 @@ class AppLauncher(private val context: Context) {
 
     private fun resolvePackageFromCache(query: String, cache: Map<String, String>): Pair<String, String>? {
         val lower = query.lowercase()
-
-        // Exact case-insensitive match.
         cache.entries.firstOrNull { it.key.equals(query, ignoreCase = true) }?.let {
             return it.key to it.value
         }
-
-        // Starts-with match, preferring shortest label (so "YouTube" beats "YouTube Music").
         cache.entries
             .filter { it.key.lowercase().startsWith(lower) }
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
-
-        // Contains match, preferring shortest label.
         cache.entries
             .filter { it.key.contains(query, ignoreCase = true) }
             .minByOrNull { it.key.length }
             ?.let { return it.key to it.value }
-
         return null
     }
 
@@ -201,43 +231,66 @@ class AppLauncher(private val context: Context) {
         }
     }
 
-    /** Launches Samsung Finder and types query into its search field via the accessibility service. */
+    /** Opens Samsung Finder or global search, types the query, and tries to click the matching app result. */
     private fun fallbackFinder(query: String): AppLaunchResult {
+        val finderCandidates = listOf(
+            Intent(Intent.ACTION_MAIN).apply {
+                `package` = "com.samsung.android.app.galaxyfinder"
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            context.packageManager.getLaunchIntentForPackage("com.samsung.android.app.galaxyfinder")?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("android.search.action.GLOBAL_SEARCH").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        ).filterNotNull()
+
+        var launchedFinder = false
+        for (intent in finderCandidates) {
+            try {
+                context.startActivity(intent)
+                launchedFinder = true
+                Log.i(TAG, "Opened Finder fallback via ${intent.`package` ?: intent.action}")
+                break
+            } catch (_: Exception) {
+                // Try next Finder candidate.
+            }
+        }
+        if (!launchedFinder) {
+            return AppLaunchResult(
+                false,
+                "App '$query' not found among ${labelCache?.size ?: 0} apps, and Finder/Global Search is unavailable."
+            )
+        }
+
         val svc = AgentAccessibilityService.instance
-        if (svc == null) {
-            return AppLaunchResult(
-                false,
-                "App '$query' not found among ${labelCache?.size ?: 0} launchable apps (enable Accessibility Service for Finder fallback)"
+            ?: return AppLaunchResult(
+                true,
+                "App '$query' not directly matched; opened Finder (enable Accessibility to auto-type & tap it)."
             )
-        }
-        val finder = Intent(Intent.ACTION_MAIN).apply {
-            `package` = "com.samsung.android.app.galaxyfinder"
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(finder)
-        } catch (e: Exception) {
-            Log.w(TAG, "Samsung Finder fallback unavailable", e)
-            return AppLaunchResult(
-                false,
-                "App '$query' not found and Samsung Finder fallback failed: ${e.message}"
-            )
-        }
+
         if (!waitForFocus()) {
-            return AppLaunchResult(false, "Opened Finder for '$query', but search field never gained focus")
+            return AppLaunchResult(false, "Opened Finder for '$query', but search field did not gain focus")
         }
-        val typed = svc.setText(query)
-        return if (typed) {
-            AppLaunchResult(true, "App '$query' not directly installed; searched in Samsung Finder")
+
+        val typed = svc.setText(query, submit = false)
+        if (!typed) {
+            return AppLaunchResult(false, "Opened Finder for '$query', but failed to type into search box")
+        }
+
+        SystemClock.sleep(900)
+        val clicked = svc.findAndClickAny(listOf(query), skipEditable = true)
+        return if (clicked) {
+            AppLaunchResult(true, "Found and opened '$query' via Finder")
         } else {
-            AppLaunchResult(false, "Opened Finder for '$query', but failed to type into search box")
+            AppLaunchResult(true, "Searched '$query' in Finder (tap the result if it appeared)")
         }
     }
 
-    /** Polls until an editable node is focused, up to 3 seconds. */
     private fun waitForFocus(): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + 3000
+        val deadline = SystemClock.elapsedRealtime() + 4000
         while (SystemClock.elapsedRealtime() < deadline) {
             val svc = AgentAccessibilityService.instance
             if (svc == null) {
@@ -253,9 +306,7 @@ class AppLauncher(private val context: Context) {
             try {
                 focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-                if (focused != null) {
-                    return true
-                }
+                if (focused != null) return true
             } finally {
                 if (focused != null && focused !== root) safeRecycle(focused)
                 safeRecycle(root)

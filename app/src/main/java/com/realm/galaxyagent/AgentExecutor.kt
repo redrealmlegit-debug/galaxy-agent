@@ -1,7 +1,15 @@
 package com.realm.galaxyagent
 
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -9,12 +17,15 @@ import org.json.JSONObject
 data class AgentAction(
     val action: String,
     val target: String = "",
+    val state: String = "",
+    val text: String = "",
+    val submit: Boolean = false,
     val x: Float = 0f,
     val y: Float = 0f,
     val x2: Float = 0f,
     val y2: Float = 0f,
-    val text: String = "",
-    val durationMs: Long = 300L
+    val durationMs: Long = 300L,
+    val reason: String = ""
 )
 
 data class ExecutionResult(
@@ -24,16 +35,64 @@ data class ExecutionResult(
     val usedFallback: Boolean = false
 )
 
+enum class OverlayStatus { IDLE, RUNNING, LIVE, SUCCESS, WARNING, ERROR }
+
+data class AgentBusState(
+    val status: OverlayStatus = OverlayStatus.IDLE,
+    val message: String = "Ready",
+    val isRunning: Boolean = false,
+    val isLiveActive: Boolean = false,
+    val isOverlayActive: Boolean = false
+)
+
+/** Shared live state between MainActivity, AgentExecutor, and OverlayService. */
+object AgentStateBus {
+    private val _state = MutableStateFlow(AgentBusState())
+    val state: StateFlow<AgentBusState> = _state.asStateFlow()
+
+    val stopFlag = AtomicBoolean(false)
+
+    fun update(
+        status: OverlayStatus? = null,
+        message: String? = null,
+        isRunning: Boolean? = null,
+        isLiveActive: Boolean? = null,
+        isOverlayActive: Boolean? = null
+    ) {
+        val cur = _state.value
+        _state.value = cur.copy(
+            status = status ?: cur.status,
+            message = message ?: cur.message,
+            isRunning = isRunning ?: cur.isRunning,
+            isLiveActive = isLiveActive ?: cur.isLiveActive,
+            isOverlayActive = isOverlayActive ?: cur.isOverlayActive
+        )
+    }
+
+    fun requestStop() {
+        stopFlag.set(true)
+        update(message = "Stopping...")
+    }
+
+    fun clearStop() {
+        stopFlag.set(false)
+    }
+}
+
+private data class WhatsAppSendSpec(val contact: String, val message: String)
+
 class AgentExecutor(
+    private val context: Context,
     private val appLauncher: AppLauncher,
     private val llmClient: LlmClient
 ) {
     companion object {
         private const val TAG = "GalaxyAgentExec"
+        private const val MAX_STEPS = 12
     }
 
-    // Execution lock preventing overlapping commands or button double-taps.
     private val executionLock = Mutex()
+    private var torchOn = false
 
     fun isLocked(): Boolean = executionLock.isLocked
 
@@ -43,6 +102,7 @@ class AgentExecutor(
         apiKey: String,
         localEndpoint: String,
         geminiModel: String,
+        useVision: Boolean,
         onLog: (String) -> Unit
     ): ExecutionResult {
         val command = rawCommand.trim()
@@ -52,80 +112,183 @@ class AgentExecutor(
         if (!executionLock.tryLock()) {
             return ExecutionResult(false, "Execution locked: another command is already running")
         }
+        AgentStateBus.clearStop()
+        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
+
         try {
-            val backendDesc = when (mode) {
-                LlmMode.LOCAL -> "Local (${localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT }})"
-                LlmMode.GEMINI -> "Gemini (${geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL }})"
-            }
-            onLog("Start: \"$command\" via $backendDesc")
+            val directToggle = parseDirectToggleCommand(command)
+            val directSimple = parseDirectSimpleCommand(command)
+            val directWhatsApp = parseWhatsAppSendCommand(command)
 
-            val svc = AgentAccessibilityService.instance
-            val screenContext = if (svc != null) {
-                withContext(Dispatchers.IO) { svc.readScreenNodes() }
-            } else {
-                onLog("Note: AccessibilityService not connected (app launches & direct intents still work; screen/gesture actions need Accessibility).")
-                ""
-            }
-
-            val llmResult = llmClient.ask(
-                userCommand = command,
-                screenContext = screenContext,
-                modeOverride = mode,
-                apiKeyOverride = apiKey,
-                localEndpointOverride = localEndpoint,
-                geminiModelOverride = geminiModel
-            )
-
-            if (llmResult.success) {
-                onLog("LLM OK (${llmResult.endpoint}, ${llmResult.latencyMs}ms): ${llmResult.content}")
-                val parsed = parseActionJson(llmResult.content)
-                if (parsed == null) {
-                    val direct = parseDirectCommand(command)
-                    if (direct != null) {
-                        onLog("Malformed LLM JSON; falling back to direct action '${direct.action}'")
-                        val directRes = executeAction(direct, onLog)
-                        return directRes.copy(
-                            summary = "${directRes.summary} (LLM JSON was invalid)",
-                            usedFallback = true
-                        )
-                    }
-                    return ExecutionResult(
-                        success = false,
-                        summary = "LLM returned invalid JSON action",
-                        detail = llmResult.content
+            // Instant hardware/toggle commands (like "turn on mobile hotspot" or "flashlight on")
+            // execute deterministically without risking the LLM choosing open_settings.
+            if (directToggle != null) {
+                onLog("Direct toggle: ${directToggle.target} -> ${directToggle.state}")
+                return executeAction(directToggle, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
                     )
                 }
-                return executeAction(parsed, onLog)
             }
 
-            // LLM failed: surface the exact error loudly before checking direct command fallback.
-            val llmErr = llmResult.error ?: "Unknown LLM error"
-            Log.w(TAG, "LLM failed: $llmErr")
-            onLog("LLM error: $llmErr")
-
-            val direct = parseDirectCommand(command)
-            if (direct != null) {
-                onLog("Running direct fallback for '${direct.action}'${if (direct.target.isNotEmpty()) " (${direct.target})" else ""}...")
-                val directRes = executeAction(direct, onLog)
-                val note = if (directRes.success) {
-                    "${directRes.summary} [Fallback — AI error: $llmErr]"
-                } else {
-                    "${directRes.summary} [AI error: $llmErr]"
+            // Simple single-step global/settings commands run instantaneously.
+            if (directSimple != null && !isLikelyMultiStep(command)) {
+                onLog("Direct command: ${directSimple.action}${if (directSimple.target.isNotEmpty()) " (${directSimple.target})" else ""}")
+                return executeAction(directSimple, onLog).also { res ->
+                    AgentStateBus.update(
+                        status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                        message = res.summary,
+                        isRunning = false
+                    )
                 }
-                return directRes.copy(
-                    summary = note,
-                    detail = llmErr,
-                    usedFallback = true
-                )
             }
 
-            return ExecutionResult(false, llmErr, detail = llmErr)
+            // Multi-step autonomous observe -> think -> act loop.
+            val backendDesc = when (mode) {
+                LlmMode.LOCAL -> "Local (${localEndpoint.trim().ifEmpty { LlmClient.DEFAULT_LOCAL_ENDPOINT }})"
+                LlmMode.GEMINI -> "Gemini (${geminiModel.trim().ifEmpty { LlmClient.DEFAULT_GEMINI_MODEL }}${if (useVision) " + Vision" else ""})"
+            }
+            onLog("Multi-step run: \"$command\" via $backendDesc")
+
+            val history = mutableListOf<String>()
+            var lastLlmError = ""
+
+            for (step in 1..MAX_STEPS) {
+                if (AgentStateBus.stopFlag.get()) {
+                    val stopped = ExecutionResult(false, "Stopped by user at step $step")
+                    onLog(stopped.summary)
+                    AgentStateBus.update(status = OverlayStatus.WARNING, message = stopped.summary, isRunning = false)
+                    return stopped
+                }
+
+                val svc = AgentAccessibilityService.instance
+                val screenContext = if (svc != null) {
+                    withContext(Dispatchers.IO) { svc.readScreenNodes() }
+                } else {
+                    if (step == 1) onLog("Note: AccessibilityService not connected (enable for screen reading & auto-tapping).")
+                    ""
+                }
+                val screenshot = if (svc != null && mode == LlmMode.GEMINI && useVision) {
+                    withContext(Dispatchers.IO) { svc.takeScreenshotBase64() }
+                } else null
+
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$MAX_STEPS: thinking...")
+
+                val llmResult = llmClient.askNextStep(
+                    goal = command,
+                    stepNumber = step,
+                    maxSteps = MAX_STEPS,
+                    history = history,
+                    screenContext = screenContext,
+                    screenshotBase64 = screenshot,
+                    modeOverride = mode,
+                    apiKeyOverride = apiKey,
+                    localEndpointOverride = localEndpoint,
+                    geminiModelOverride = geminiModel
+                )
+
+                if (!llmResult.success) {
+                    lastLlmError = llmResult.error ?: "Unknown LLM error"
+                    onLog("Step $step LLM error: $lastLlmError")
+
+                    // On Step 1 failure, use smart deterministic multi-step fallback if available!
+                    if (step == 1 && directWhatsApp != null) {
+                        onLog("AI unavailable; running built-in WhatsApp workflow for '${directWhatsApp.contact}'...")
+                        val waRes = runWhatsAppWorkflow(directWhatsApp, onLog)
+                        val msg = if (waRes.success) {
+                            "${waRes.summary} [Fallback — AI error: $lastLlmError]"
+                        } else {
+                            "${waRes.summary} [AI error: $lastLlmError]"
+                        }
+                        val out = waRes.copy(summary = msg, detail = lastLlmError, usedFallback = true)
+                        AgentStateBus.update(
+                            status = if (out.success) OverlayStatus.WARNING else OverlayStatus.ERROR,
+                            message = out.summary,
+                            isRunning = false
+                        )
+                        return out
+                    }
+                    if (step == 1 && directSimple != null) {
+                        onLog("AI unavailable; running direct fallback '${directSimple.action}'...")
+                        val simpleRes = executeAction(directSimple, onLog)
+                        val out = simpleRes.copy(
+                            summary = "${simpleRes.summary} [Fallback — AI error: $lastLlmError]",
+                            detail = lastLlmError,
+                            usedFallback = true
+                        )
+                        AgentStateBus.update(
+                            status = if (out.success) OverlayStatus.WARNING else OverlayStatus.ERROR,
+                            message = out.summary,
+                            isRunning = false
+                        )
+                        return out
+                    }
+                    val fail = ExecutionResult(false, lastLlmError, detail = lastLlmError)
+                    AgentStateBus.update(status = OverlayStatus.ERROR, message = fail.summary, isRunning = false)
+                    return fail
+                }
+
+                onLog("Step $step LLM (${llmResult.latencyMs}ms): ${llmResult.content}")
+                val parsed = parseActionJson(llmResult.content)
+                if (parsed == null) {
+                    history.add("Step $step: Invalid JSON returned")
+                    onLog("Step $step: malformed JSON action")
+                    if (step == 1 && directWhatsApp != null) {
+                        val waRes = runWhatsAppWorkflow(directWhatsApp, onLog)
+                        AgentStateBus.update(
+                            status = if (waRes.success) OverlayStatus.WARNING else OverlayStatus.ERROR,
+                            message = waRes.summary,
+                            isRunning = false
+                        )
+                        return waRes.copy(usedFallback = true)
+                    }
+                    continue
+                }
+
+                val kind = parsed.action.trim().lowercase()
+                if (kind == "done") {
+                    val doneMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Completed \"$command\"" } }
+                    onLog("Done: $doneMsg")
+                    AgentStateBus.update(status = OverlayStatus.SUCCESS, message = doneMsg, isRunning = false)
+                    return ExecutionResult(true, doneMsg)
+                }
+                if (kind == "fail") {
+                    val failMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Agent could not complete task" } }
+                    onLog("Failed: $failMsg")
+                    AgentStateBus.update(status = OverlayStatus.ERROR, message = failMsg, isRunning = false)
+                    return ExecutionResult(false, failMsg)
+                }
+
+                AgentStateBus.update(
+                    status = OverlayStatus.RUNNING,
+                    message = "Step $step: ${kind}${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
+                )
+                val stepRes = executeAction(parsed, onLog)
+                history.add("Step $step ($kind ${parsed.target}): ${if (stepRes.success) "OK" else "FAIL"} - ${stepRes.summary}")
+
+                // Settle time between UI transitions.
+                val settleMs = when (kind) {
+                    "open_app", "launch_app", "open", "toggle_setting" -> 1200L
+                    "wait" -> parsed.durationMs.coerceIn(300L, 4000L)
+                    else -> 700L
+                }
+                delay(settleMs)
+            }
+
+            val maxMsg = "Stopped after reaching max $MAX_STEPS steps. Last error: ${lastLlmError.ifBlank { "goal not marked done" }}"
+            onLog(maxMsg)
+            AgentStateBus.update(status = OverlayStatus.WARNING, message = maxMsg, isRunning = false)
+            return ExecutionResult(false, maxMsg)
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected execution failure", e)
             val msg = "Unexpected error: ${e.message ?: e.javaClass.simpleName}"
             onLog(msg)
+            AgentStateBus.update(status = OverlayStatus.ERROR, message = msg, isRunning = false)
             return ExecutionResult(false, msg)
         } finally {
+            AgentStateBus.update(isRunning = false)
             executionLock.unlock()
         }
     }
@@ -134,19 +297,93 @@ class AgentExecutor(
         if (!executionLock.tryLock()) {
             return ExecutionResult(false, "Execution locked: wait for current command to finish")
         }
+        AgentStateBus.clearStop()
+        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Running $actionName...", isRunning = true)
         return try {
-            executeAction(AgentAction(action = actionName), onLog)
+            val res = executeAction(AgentAction(action = actionName), onLog)
+            AgentStateBus.update(
+                status = if (res.success) OverlayStatus.SUCCESS else OverlayStatus.ERROR,
+                message = res.summary,
+                isRunning = false
+            )
+            res
         } catch (e: Exception) {
             Log.e(TAG, "Quick action $actionName threw", e)
-            ExecutionResult(false, "Action '$actionName' failed: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "Action '$actionName' failed: ${e.message ?: e.javaClass.simpleName}"
+            AgentStateBus.update(status = OverlayStatus.ERROR, message = msg, isRunning = false)
+            ExecutionResult(false, msg)
+        } finally {
+            AgentStateBus.update(isRunning = false)
+            executionLock.unlock()
+        }
+    }
+
+    /** Executes one parsed action inside the live loop (used by OverlayService Auto-Act). */
+    suspend fun executeSingleAction(action: AgentAction, onLog: (String) -> Unit): ExecutionResult {
+        if (!executionLock.tryLock()) {
+            return ExecutionResult(false, "Execution locked")
+        }
+        return try {
+            executeAction(action, onLog)
         } finally {
             executionLock.unlock()
         }
     }
 
+    private suspend fun runWhatsAppWorkflow(spec: WhatsAppSendSpec, onLog: (String) -> Unit): ExecutionResult {
+        val svc = requireService()
+            ?: return ExecutionResult(false, "Enable Accessibility Service to send WhatsApp messages automatically.")
+
+        onLog("WA 1/5: Opening WhatsApp...")
+        val launch = withContext(Dispatchers.Main) { appLauncher.openApp("WhatsApp") }
+        if (!launch.success) return ExecutionResult(false, launch.message)
+        delay(1400)
+        if (AgentStateBus.stopFlag.get()) return ExecutionResult(false, "Stopped by user")
+
+        onLog("WA 2/5: Opening search...")
+        val searchClicked = withContext(Dispatchers.IO) {
+            svc.findAndClickAny(listOf("Search", "Search…", "menuitem_search", "search_input", "Ask Meta AI or Search"))
+        }
+        if (!searchClicked) return ExecutionResult(false, "Opened WhatsApp, but couldn't find the Search button.")
+        delay(700)
+
+        onLog("WA 3/5: Typing contact \"${spec.contact}\"...")
+        val typedContact = withContext(Dispatchers.IO) {
+            svc.setText(spec.contact, targetQuery = "search", submit = false)
+        }
+        if (!typedContact) return ExecutionResult(false, "Couldn't type contact name '${spec.contact}' into WhatsApp search.")
+        delay(1100)
+        if (AgentStateBus.stopFlag.get()) return ExecutionResult(false, "Stopped by user")
+
+        onLog("WA 4/5: Selecting \"${spec.contact}\"...")
+        val contactClicked = withContext(Dispatchers.IO) {
+            svc.findAndClickNode(spec.contact, skipEditable = true)
+        }
+        if (!contactClicked) return ExecutionResult(false, "Couldn't find contact '${spec.contact}' in WhatsApp search results.")
+        delay(1000)
+
+        onLog("WA 5/5: Typing & sending message...")
+        val typedMsg = withContext(Dispatchers.IO) {
+            svc.setText(spec.message, targetQuery = "message", submit = false)
+        }
+        if (!typedMsg) return ExecutionResult(false, "Opened chat with '${spec.contact}', but couldn't type message.")
+        delay(500)
+
+        val sent = withContext(Dispatchers.IO) {
+            svc.findAndClickAny(listOf("Send", "send"))
+        }
+        return if (sent) {
+            val msg = "Sent \"${spec.message}\" to ${spec.contact} on WhatsApp"
+            onLog("Success: $msg")
+            ExecutionResult(true, msg)
+        } else {
+            ExecutionResult(false, "Typed message to '${spec.contact}', but couldn't tap Send button.")
+        }
+    }
+
     private suspend fun executeAction(action: AgentAction, onLog: (String) -> Unit): ExecutionResult {
         val kind = action.action.trim().lowercase()
-        onLog("Execute: $kind${if (action.target.isNotBlank()) " target=\"${action.target}\"" else ""}")
+        onLog("Execute: $kind${if (action.target.isNotBlank()) " target=\"${action.target}\"" else ""}${if (action.state.isNotBlank()) " state=${action.state}" else ""}")
 
         return when (kind) {
             "open_app", "launch_app", "open" -> {
@@ -159,6 +396,7 @@ class AgentExecutor(
                 onLog(if (res.success) "Success: ${res.message}" else "Error: ${res.message}")
                 ExecutionResult(res.success, res.message)
             }
+            "toggle_setting", "toggle" -> executeToggleSetting(action.target, action.state, onLog)
             "tap", "click" -> {
                 val svc = requireService() ?: return missingServiceResult("tap")
                 val ok = if (action.target.isNotBlank()) {
@@ -167,37 +405,50 @@ class AgentExecutor(
                     svc.tapAt(action.x, action.y)
                 }
                 val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
-                val msg = if (ok) "Tapped $label" else "Failed to tap $label (not found or gesture cancelled)"
+                val msg = if (ok) "Tapped $label" else "Failed to tap $label"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "type", "input", "set_text" -> {
                 val svc = requireService() ?: return missingServiceResult("type")
-                val ok = withContext(Dispatchers.IO) { svc.setText(action.text) }
-                val msg = if (ok) "Typed \"${action.text}\"" else "Failed to type: no focused or editable field found"
+                val ok = withContext(Dispatchers.IO) {
+                    svc.setText(action.text, targetQuery = action.target.ifBlank { null }, submit = action.submit)
+                }
+                val msg = if (ok) "Typed \"${action.text}\"" else "Failed to type: no editable field found"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "press_enter", "enter", "submit" -> {
+                val svc = requireService() ?: return missingServiceResult("press_enter")
+                val ok = withContext(Dispatchers.IO) { svc.pressEnter() }
+                val msg = if (ok) "Pressed Enter" else "Failed to press Enter (API 30+ required)"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "swipe" -> {
                 val svc = requireService() ?: return missingServiceResult("swipe")
                 val ok = svc.swipe(action.x, action.y, action.x2, action.y2, action.durationMs)
-                val msg = if (ok) "Swiped (${action.x.toInt()},${action.y.toInt()}) -> (${action.x2.toInt()},${action.y2.toInt()})" else "Swipe gesture failed or was cancelled"
+                val msg = if (ok) "Swiped" else "Swipe gesture failed"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "scroll_down" -> {
                 val svc = requireService() ?: return missingServiceResult("scroll down")
                 val ok = svc.scroll(forward = true)
-                val msg = if (ok) "Scrolled down" else "Scroll down gesture failed"
+                val msg = if (ok) "Scrolled down" else "Scroll down failed"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "scroll_up" -> {
                 val svc = requireService() ?: return missingServiceResult("scroll up")
                 val ok = svc.scroll(forward = false)
-                val msg = if (ok) "Scrolled up" else "Scroll up gesture failed"
+                val msg = if (ok) "Scrolled up" else "Scroll up failed"
                 onLog(msg)
                 ExecutionResult(ok, msg)
+            }
+            "wait" -> {
+                delay(action.durationMs.coerceIn(250L, 4000L))
+                ExecutionResult(true, "Waited")
             }
             "back" -> runGlobalAction("Back") { it.performBack() }.also { onLog(it.summary) }
             "home" -> runGlobalAction("Home") { it.performHome() }.also { onLog(it.summary) }
@@ -221,6 +472,111 @@ class AgentExecutor(
         }
     }
 
+    private suspend fun executeToggleSetting(targetRaw: String, stateRaw: String, onLog: (String) -> Unit): ExecutionResult {
+        val target = targetRaw.trim().lowercase()
+        val desiredOn: Boolean? = when (stateRaw.trim().lowercase()) {
+            "on", "enable", "true" -> true
+            "off", "disable", "false" -> false
+            else -> null
+        }
+
+        // Flashlight works directly via CameraManager (no Accessibility required).
+        if (target.contains("flash") || target.contains("torch")) {
+            val enable = desiredOn ?: !torchOn
+            return toggleFlashlight(enable).also { onLog(it.summary) }
+        }
+
+        val svc = requireService() ?: return missingServiceResult("toggle $target")
+
+        val (openAction, labels, displayName) = when {
+            target.contains("hotspot") || target.contains("tether") -> Triple(
+                { appLauncher.openHotspotSettings() },
+                listOf("Mobile Hotspot", "Portable hotspot", "Wi-Fi hotspot", "Wi-Fi Hotspot", "Hotspot"),
+                "Mobile Hotspot"
+            )
+            target.contains("wifi") || target.contains("wi-fi") -> Triple(
+                { appLauncher.openSettingsScreen("wifi") },
+                listOf("Wi-Fi", "WiFi", "Use Wi-Fi"),
+                "Wi-Fi"
+            )
+            target.contains("bluetooth") -> Triple(
+                { appLauncher.openSettingsScreen("bluetooth") },
+                listOf("Bluetooth", "Use Bluetooth"),
+                "Bluetooth"
+            )
+            target.contains("airplane") || target.contains("flight") -> Triple(
+                { appLauncher.openSettingsScreen("airplane mode") },
+                listOf("Airplane mode", "Flight mode"),
+                "Airplane Mode"
+            )
+            target.contains("dnd") || target.contains("do not disturb") -> Triple(
+                { appLauncher.openSettingsScreen("dnd") },
+                listOf("Do not disturb", "Do Not Disturb"),
+                "Do Not Disturb"
+            )
+            else -> Triple(
+                { appLauncher.openSettingsScreen(target) },
+                listOf(targetRaw.trim()),
+                targetRaw.ifBlank { "Setting" }
+            )
+        }
+
+        // First try toggling directly on Quick Settings for speed if it's already pulled down or hotspot/wifi/bt.
+        val openRes = withContext(Dispatchers.Main) { openAction() }
+        if (!openRes.success) {
+            return ExecutionResult(false, openRes.message)
+        }
+        onLog("Opened $displayName screen; locating switch...")
+
+        // Poll up to 4 seconds for the Settings switch bar / toggle to appear, then flip it!
+        val attempts = 8
+        for (attempt in 1..attempts) {
+            if (AgentStateBus.stopFlag.get()) return ExecutionResult(false, "Stopped by user")
+            delay(500)
+            val toggleRes = withContext(Dispatchers.IO) { svc.toggleLabeledSwitch(labels, desiredOn) }
+            when (toggleRes.status) {
+                SwitchStatus.ALREADY_SET -> {
+                    val stateTxt = if (toggleRes.isOnAfter == true) "ON" else "OFF"
+                    val msg = "$displayName is already $stateTxt"
+                    onLog("Success: $msg")
+                    return ExecutionResult(true, msg)
+                }
+                SwitchStatus.TOGGLED -> {
+                    val stateTxt = toggleRes.isOnAfter?.let { if (it) " ON" else " OFF" } ?: ""
+                    val msg = "Turned $displayName$stateTxt"
+                    onLog("Success: $msg")
+                    return ExecutionResult(true, msg)
+                }
+                SwitchStatus.FAILED -> {
+                    if (attempt == attempts) {
+                        val msg = "$displayName switch found, but failed to flip: ${toggleRes.message}"
+                        onLog("Error: $msg")
+                        return ExecutionResult(false, msg)
+                    }
+                }
+                SwitchStatus.NOT_FOUND -> Unit
+            }
+        }
+        val msg = "Opened $displayName settings, but couldn't locate the toggle switch on screen."
+        onLog("Error: $msg")
+        return ExecutionResult(false, msg)
+    }
+
+    private fun toggleFlashlight(enable: Boolean): ExecutionResult {
+        return try {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return ExecutionResult(false, "No camera flash found on device")
+            cm.setTorchMode(cameraId, enable)
+            torchOn = enable
+            ExecutionResult(true, "Turned Flashlight ${if (enable) "ON" else "OFF"}")
+        } catch (e: Exception) {
+            Log.e(TAG, "toggleFlashlight failed", e)
+            ExecutionResult(false, "Flashlight error: ${e.message}")
+        }
+    }
+
     private fun runGlobalAction(label: String, block: (AgentAccessibilityService) -> Boolean): ExecutionResult {
         val svc = requireService() ?: return missingServiceResult(label)
         val ok = block(svc)
@@ -236,7 +592,7 @@ class AgentExecutor(
     private fun missingServiceResult(action: String): ExecutionResult {
         return ExecutionResult(
             false,
-            "Cannot run '$action': Accessibility Service is not connected. Tap 'Open Settings' and enable GalaxyAgent."
+            "Cannot run '$action': Accessibility Service is not connected. Enable GalaxyAgent in Accessibility Settings."
         )
     }
 
@@ -253,12 +609,15 @@ class AgentExecutor(
             AgentAction(
                 action = action,
                 target = obj.optString("target", "").trim(),
+                state = obj.optString("state", "").trim(),
+                text = obj.optString("text", ""),
+                submit = obj.optBoolean("submit", false),
                 x = obj.optDouble("x", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
                 y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
                 x2 = obj.optDouble("x2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
                 y2 = obj.optDouble("y2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
-                text = obj.optString("text", ""),
-                durationMs = obj.optLong("duration_ms", 300L)
+                durationMs = obj.optLong("duration_ms", 300L),
+                reason = obj.optString("reason", "").trim()
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse action JSON: $jsonSlice", e)
@@ -266,7 +625,58 @@ class AgentExecutor(
         }
     }
 
-    internal fun parseDirectCommand(raw: String): AgentAction? {
+    private fun isLikelyMultiStep(raw: String): Boolean {
+        val lower = raw.lowercase()
+        return lower.contains(" and ") ||
+            lower.contains(" then ") ||
+            lower.contains("send ") ||
+            lower.contains("message ") ||
+            lower.contains("text ") ||
+            lower.contains("search for ") ||
+            lower.contains("play ")
+    }
+
+    private fun parseDirectToggleCommand(raw: String): AgentAction? {
+        val lower = raw.trim().trim('"', '\'', '.', '!', '?').lowercase()
+        val state = when {
+            lower.contains("turn on") || lower.contains("enable") || lower.contains("switch on") || lower.endsWith(" on") -> "on"
+            lower.contains("turn off") || lower.contains("disable") || lower.contains("switch off") || lower.endsWith(" off") -> "off"
+            lower.contains("toggle") -> "toggle"
+            else -> return null
+        }
+        val target = when {
+            lower.contains("hotspot") || lower.contains("tether") -> "hotspot"
+            lower.contains("flash") || lower.contains("torch") -> "flashlight"
+            lower.contains("wifi") || lower.contains("wi-fi") -> "wifi"
+            lower.contains("bluetooth") -> "bluetooth"
+            lower.contains("airplane") || lower.contains("flight mode") -> "airplane"
+            lower.contains("do not disturb") || lower.contains("dnd") -> "dnd"
+            else -> return null
+        }
+        return AgentAction(action = "toggle_setting", target = target, state = state)
+    }
+
+    private fun parseWhatsAppSendCommand(raw: String): WhatsAppSendSpec? {
+        val trimmed = raw.trim().trim('"', '\'', '.')
+        val patterns = listOf(
+            Regex("""(?i)(?:open\s+whatsapp\s+and\s+)?(?:send|text|message)\s+(.+?)\s+to\s+([a-zA-Z0-9 ._-]+?)(?:\s+on\s+whatsapp)?$"""),
+            Regex("""(?i)(?:open\s+whatsapp\s+and\s+)?(?:message|text|dm)\s+([a-zA-Z0-9 ._-]+?)\s+(?:saying|with|:)\s+(.+?)(?:\s+on\s+whatsapp)?$""")
+        )
+        if (!trimmed.contains("whatsapp", ignoreCase = true)) return null
+        patterns[0].matchEntire(trimmed)?.let { m ->
+            val msg = m.groupValues[1].trim().trim('"', '\'')
+            val contact = m.groupValues[2].trim()
+            if (msg.isNotEmpty() && contact.isNotEmpty()) return WhatsAppSendSpec(contact, msg)
+        }
+        patterns[1].matchEntire(trimmed)?.let { m ->
+            val contact = m.groupValues[1].trim()
+            val msg = m.groupValues[2].trim().trim('"', '\'')
+            if (msg.isNotEmpty() && contact.isNotEmpty()) return WhatsAppSendSpec(contact, msg)
+        }
+        return null
+    }
+
+    internal fun parseDirectSimpleCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val lower = cleaned.lowercase()
         return when {
@@ -292,10 +702,8 @@ class AgentExecutor(
                 AgentAction("scroll_down")
             lower in listOf("scroll up", "swipe down") ->
                 AgentAction("scroll_up")
-            lower.startsWith("open ") && lower.endsWith(" settings") -> {
-                val target = cleaned.substring(5, cleaned.length - 9).trim()
-                AgentAction("open_settings", target = target)
-            }
+            lower.startsWith("open ") && lower.endsWith(" settings") ->
+                AgentAction("open_settings", target = cleaned.substring(5, cleaned.length - 9).trim())
             lower == "settings" || lower == "open settings" ->
                 AgentAction("open_settings", target = "settings")
             lower.startsWith("open ") ->

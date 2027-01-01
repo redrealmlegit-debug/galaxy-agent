@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -12,16 +13,28 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+
+enum class SwitchStatus { TOGGLED, ALREADY_SET, NOT_FOUND, FAILED }
+
+data class SwitchToggleResult(
+    val status: SwitchStatus,
+    val message: String,
+    val isOnAfter: Boolean? = null
+)
 
 class AgentAccessibilityService : AccessibilityService() {
 
@@ -55,6 +68,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -85,7 +99,18 @@ class AgentAccessibilityService : AccessibilityService() {
         Log.i(TAG, "AccessibilityService destroyed")
         instance = null
         _connectedFlow.value = false
+        screenshotExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    /** Returns the foreground package name if available. */
+    fun activePackageName(): String {
+        val root = getActiveRoot() ?: return ""
+        return try {
+            root.packageName?.toString() ?: ""
+        } finally {
+            safeRecycle(root)
+        }
     }
 
     /** Returns the active window root, falling back to the top application window if needed. */
@@ -100,13 +125,15 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Traverses the active window node tree into a bounded textual description. */
-    fun readScreenNodes(maxChars: Int = 6000): String {
+    /** Traverses the active window node tree into a bounded textual description for the LLM. */
+    fun readScreenNodes(maxChars: Int = 6500): String {
         val root = getActiveRoot() ?: return ""
         val sb = StringBuilder()
         var visited = 0
         try {
-            traverse(root, sb, depth = 0, maxDepth = 30, maxNodes = 250, maxChars = maxChars) {
+            val pkg = root.packageName?.toString() ?: ""
+            if (pkg.isNotEmpty()) sb.append("Package=\"").append(pkg).append("\"\n")
+            traverse(root, sb, depth = 0, maxDepth = 32, maxNodes = 280, maxChars = maxChars) {
                 visited++
                 visited
             }
@@ -130,17 +157,34 @@ class AgentAccessibilityService : AccessibilityService() {
 
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val hint = node.hintText?.toString()?.trim() ?: ""
+        val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.toString()?.trim() ?: ""
+        } else ""
         val viewId = node.viewIdResourceName ?: ""
         val isEditable = node.isEditable
-        if (text.isNotEmpty() || desc.isNotEmpty() || isEditable) {
+        val isCheckable = node.isCheckable
+        val isChecked = node.isChecked
+        val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
+
+        val interesting = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() ||
+            isEditable || isCheckable || (node.isClickable && viewId.isNotEmpty())
+
+        if (interesting) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            sb.append("Text=\"").append(text).append("\" ")
-            if (desc.isNotEmpty()) sb.append("Desc=\"").append(desc).append("\" ")
-            if (viewId.isNotEmpty()) sb.append("Id=\"").append(viewId.substringAfterLast('/')).append("\" ")
-            if (isEditable) sb.append("Editable=true ")
-            sb.append("Clickable=").append(node.isClickable).append(" ")
-            sb.append("Bounds=[${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]\n")
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                if (cls.isNotEmpty()) sb.append(cls).append(' ')
+                if (text.isNotEmpty()) sb.append("Text=\"").append(text).append("\" ")
+                if (desc.isNotEmpty()) sb.append("Desc=\"").append(desc).append("\" ")
+                if (hint.isNotEmpty()) sb.append("Hint=\"").append(hint).append("\" ")
+                if (stateDesc.isNotEmpty()) sb.append("State=\"").append(stateDesc).append("\" ")
+                if (viewId.isNotEmpty()) sb.append("Id=\"").append(viewId.substringAfterLast('/')).append("\" ")
+                if (isEditable) sb.append("Editable=true ")
+                if (isCheckable) sb.append("Checked=").append(isChecked).append(' ')
+                sb.append("Click=").append(node.isClickable).append(' ')
+                sb.append("Bounds=[${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]\n")
+            }
         }
 
         val count = node.childCount
@@ -151,6 +195,76 @@ class AgentAccessibilityService : AccessibilityService() {
                 traverse(child, sb, depth + 1, maxDepth, maxNodes, maxChars, nextCount)
             } finally {
                 safeRecycle(child)
+            }
+        }
+    }
+
+    /** Captures a downscaled JPEG screenshot encoded as Base64 (API 30+). Returns null on failure/older OS. */
+    suspend fun takeScreenshotBase64(maxWidth: Int = 720, quality: Int = 58): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            Log.w(TAG, "takeScreenshotBase64 requires API 30+")
+            return null
+        }
+        return suspendCancellableCoroutine { cont ->
+            val resumed = AtomicBoolean(false)
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            var hwBitmap: Bitmap? = null
+                            var swBitmap: Bitmap? = null
+                            var scaled: Bitmap? = null
+                            try {
+                                val buffer = screenshot.hardwareBuffer
+                                val colorSpace = screenshot.colorSpace
+                                hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                                buffer.close()
+                                if (hwBitmap == null) {
+                                    if (resumed.compareAndSet(false, true) && cont.isActive) cont.resume(null)
+                                    return
+                                }
+                                swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                val targetBmp = if (swBitmap.width > maxWidth) {
+                                    val ratio = maxWidth.toFloat() / swBitmap.width.toFloat()
+                                    val h = (swBitmap.height * ratio).toInt().coerceAtLeast(1)
+                                    scaled = Bitmap.createScaledBitmap(swBitmap, maxWidth, h, true)
+                                    scaled
+                                } else {
+                                    swBitmap
+                                }
+                                val out = ByteArrayOutputStream()
+                                targetBmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                                val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                    cont.resume(encoded)
+                                }
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Screenshot encoding failed", e)
+                                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                    cont.resume(null)
+                                }
+                            } finally {
+                                scaled?.recycle()
+                                if (swBitmap !== scaled) swBitmap?.recycle()
+                                hwBitmap?.recycle()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resume(null)
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "takeScreenshot threw", e)
+                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(null)
+                }
             }
         }
     }
@@ -230,15 +344,29 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Finds a node matching query by text or content description and clicks it (or its clickable parent). */
-    fun findAndClickNode(query: String): Boolean {
-        val needle = query.trim()
-        if (needle.isEmpty()) return false
+    /** Finds a node matching query by text/desc/hint/id and clicks it (or its clickable parent). */
+    fun findAndClickNode(query: String, skipEditable: Boolean = false): Boolean {
+        return findAndClickAny(listOf(query), skipEditable = skipEditable)
+    }
+
+    /** Tries each label in order (exact first, then contains) and clicks the first match. */
+    fun findAndClickAny(labels: List<String>, skipEditable: Boolean = false): Boolean {
+        val cleaned = labels.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return false
         val root = getActiveRoot() ?: return false
         return try {
-            val match = findMatchingNode(root, needle, exact = true)
-                ?: findMatchingNode(root, needle, exact = false)
-                ?: return false
+            var match: AccessibilityNodeInfo? = null
+            for (label in cleaned) {
+                match = findMatchingNode(root, label, exact = true, skipEditable = skipEditable)
+                if (match != null) break
+            }
+            if (match == null) {
+                for (label in cleaned) {
+                    match = findMatchingNode(root, label, exact = false, skipEditable = skipEditable)
+                    if (match != null) break
+                }
+            }
+            if (match == null) return false
             try {
                 clickNodeOrParent(match)
             } finally {
@@ -253,21 +381,32 @@ class AgentAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         needle: String,
         exact: Boolean,
+        skipEditable: Boolean,
         depth: Int = 0
     ): AccessibilityNodeInfo? {
-        if (depth > 30) return null
+        if (depth > 32) return null
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val hint = node.hintText?.toString()?.trim() ?: ""
+        val id = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+
+        val eligible = !(skipEditable && node.isEditable)
         val matches = if (exact) {
-            text.equals(needle, ignoreCase = true) || desc.equals(needle, ignoreCase = true)
+            text.equals(needle, ignoreCase = true) ||
+                desc.equals(needle, ignoreCase = true) ||
+                hint.equals(needle, ignoreCase = true) ||
+                id.equals(needle, ignoreCase = true)
         } else {
-            text.contains(needle, ignoreCase = true) || desc.contains(needle, ignoreCase = true)
+            text.contains(needle, ignoreCase = true) ||
+                desc.contains(needle, ignoreCase = true) ||
+                hint.contains(needle, ignoreCase = true) ||
+                id.contains(needle, ignoreCase = true)
         }
-        if (matches) return node
+        if (eligible && matches) return node
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findMatchingNode(child, needle, exact, depth + 1)
+            val found = findMatchingNode(child, needle, exact, skipEditable, depth + 1)
             if (found != null) {
                 if (found !== child) safeRecycle(child)
                 return found
@@ -275,6 +414,125 @@ class AgentAccessibilityService : AccessibilityService() {
             safeRecycle(child)
         }
         return null
+    }
+
+    /** Finds a labeled switch/toggle (e.g. Mobile Hotspot, Wi-Fi, Bluetooth) and sets it to [desiredOn]. */
+    fun toggleLabeledSwitch(labels: List<String>, desiredOn: Boolean?): SwitchToggleResult {
+        val root = getActiveRoot() ?: return SwitchToggleResult(SwitchStatus.NOT_FOUND, "No active window")
+        try {
+            // Strategy 1: Samsung / Android Settings main switch bar (e.g. switch_bar / sesl_switchbar_container).
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectNodes(root, allNodes, maxNodes = 260)
+
+            val labelMatch = allNodes.firstOrNull { node ->
+                val t = node.text?.toString()?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.trim() ?: ""
+                labels.any { label ->
+                    t.equals(label, ignoreCase = true) || d.equals(label, ignoreCase = true)
+                }
+            } ?: allNodes.firstOrNull { node ->
+                val t = node.text?.toString()?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.trim() ?: ""
+                labels.any { label ->
+                    t.contains(label, ignoreCase = true) || d.contains(label, ignoreCase = true)
+                }
+            }
+
+            // Look for a checkable/switch node directly near the label, or a top switch bar on the target Settings screen.
+            val switchNode = if (labelMatch != null) {
+                findSwitchNearNode(labelMatch)
+                    ?: allNodes.firstOrNull { it.isCheckable && isSwitchClass(it) }
+                    ?: labelMatch
+            } else {
+                allNodes.firstOrNull { it.isCheckable && isSwitchClass(it) }
+            }
+
+            if (switchNode == null) {
+                return SwitchToggleResult(SwitchStatus.NOT_FOUND, "No toggle matching ${labels.joinToString("/")} found on screen")
+            }
+
+            val currentState = readToggleState(switchNode)
+            if (desiredOn != null && currentState != null && currentState == desiredOn) {
+                val stateLabel = if (desiredOn) "ON" else "OFF"
+                return SwitchToggleResult(SwitchStatus.ALREADY_SET, "Already $stateLabel", currentState)
+            }
+
+            val clicked = clickNodeOrParent(switchNode)
+            return if (clicked) {
+                val targetState = desiredOn ?: currentState?.not()
+                SwitchToggleResult(
+                    SwitchStatus.TOGGLED,
+                    "Toggled switch" + (targetState?.let { if (it) " -> ON" else " -> OFF" } ?: ""),
+                    targetState
+                )
+            } else {
+                SwitchToggleResult(SwitchStatus.FAILED, "Found switch but click action was rejected")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "toggleLabeledSwitch failed", e)
+            return SwitchToggleResult(SwitchStatus.FAILED, "Switch toggle error: ${e.message}")
+        } finally {
+            safeRecycle(root)
+        }
+    }
+
+    private fun isSwitchClass(node: AccessibilityNodeInfo): Boolean {
+        val cls = node.className?.toString()?.lowercase() ?: return false
+        return cls.contains("switch") || cls.contains("toggle") || cls.contains("checkbox") || cls.contains("compoundbutton")
+    }
+
+    private fun readToggleState(node: AccessibilityNodeInfo): Boolean? {
+        if (node.isCheckable) return node.isChecked
+        val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.toString()?.trim()?.lowercase() ?: ""
+        } else ""
+        val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        val combined = "$stateDesc $text $desc"
+        return when {
+            Regex("\\bon\\b").containsMatchIn(combined) || combined.contains("enabled") || combined.contains("active") -> true
+            Regex("\\boff\\b").containsMatchIn(combined) || combined.contains("disabled") || combined.contains("inactive") -> false
+            else -> null
+        }
+    }
+
+    private fun findSwitchNearNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isCheckable) return node
+        var parent: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (parent != null && depth < 3) {
+            val found = findFirstCheckable(parent)
+            if (found != null) return found
+            parent = parent.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun findFirstCheckable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > 4) return null
+        if (node.isCheckable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFirstCheckable(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun collectNodes(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        maxNodes: Int,
+        depth: Int = 0
+    ) {
+        if (depth > 28 || out.size >= maxNodes) return
+        out.add(node)
+        for (i in 0 until node.childCount) {
+            if (out.size >= maxNodes) break
+            val child = node.getChild(i) ?: continue
+            collectNodes(child, out, maxNodes, depth + 1)
+        }
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
@@ -296,32 +554,90 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /** Injects text into the focused input node, accessibility-focused node, or first editable node. */
-    fun setText(text: String): Boolean {
+    /** Injects text into a target editable field (optional hint/label match), focused field, or first editable node. */
+    fun setText(text: String, targetQuery: String? = null, submit: Boolean = false): Boolean {
         val root = getActiveRoot() ?: run {
             Log.w(TAG, "setText failed: no active root window")
             return false
         }
         var target: AccessibilityNodeInfo? = null
         try {
-            target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-                ?: findFirstEditable(root)
+            if (!targetQuery.isNullOrBlank()) {
+                target = findEditableMatching(root, targetQuery.trim())
+            }
+            if (target == null) {
+                target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    ?: findFirstEditable(root)
+            }
             if (target == null) {
                 Log.w(TAG, "setText failed: no focused or editable node found")
                 return false
             }
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val bundle = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
-            Log.i(TAG, "setText result=$ok")
+            Log.i(TAG, "setText result=$ok submit=$submit")
+            if (ok && submit) {
+                pressEnterOnNode(target)
+            }
             return ok
         } finally {
             if (target != null && target !== root) safeRecycle(target)
             safeRecycle(root)
         }
+    }
+
+    fun pressEnter(): Boolean {
+        val root = getActiveRoot() ?: return false
+        var target: AccessibilityNodeInfo? = null
+        return try {
+            target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                ?: findFirstEditable(root)
+            if (target == null) false else pressEnterOnNode(target)
+        } finally {
+            if (target != null && target !== root) safeRecycle(target)
+            safeRecycle(root)
+        }
+    }
+
+    private fun pressEnterOnNode(node: AccessibilityNodeInfo): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } else {
+            false
+        }
+    }
+
+    private fun findEditableMatching(node: AccessibilityNodeInfo, needle: String, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > 30) return null
+        if (node.isEditable && node.isEnabled) {
+            val text = node.text?.toString() ?: ""
+            val desc = node.contentDescription?.toString() ?: ""
+            val hint = node.hintText?.toString() ?: ""
+            val id = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+            if (text.contains(needle, ignoreCase = true) ||
+                desc.contains(needle, ignoreCase = true) ||
+                hint.contains(needle, ignoreCase = true) ||
+                id.contains(needle, ignoreCase = true)
+            ) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findEditableMatching(child, needle, depth + 1)
+            if (found != null) {
+                if (found !== child) safeRecycle(child)
+                return found
+            }
+            safeRecycle(child)
+        }
+        return null
     }
 
     private fun findFirstEditable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
