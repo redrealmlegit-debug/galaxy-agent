@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -41,7 +42,8 @@ class AgentAccessibilityService : AccessibilityService() {
         val text = node.text ?: ""
         val desc = node.contentDescription ?: ""
         if (text.isNotEmpty() || desc.isNotEmpty()) {
-            val bounds = node.boundsInScreen
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
             sb.append("Text=\"$text\" Desc=\"$desc\" Clickable=${node.isClickable} ")
             sb.append("Bounds=[${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]\n")
         }

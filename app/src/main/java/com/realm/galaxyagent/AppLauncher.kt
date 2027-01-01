@@ -69,8 +69,16 @@ class AppLauncher(private val context: Context) {
     private fun waitForFocus(): Boolean {
         val deadline = SystemClock.elapsedRealtime() + 5000
         while (SystemClock.elapsedRealtime() < deadline) {
-            val svc = AgentAccessibilityService.instance ?: run { SystemClock.sleep(100); continue }
-            val root = svc.rootInActiveWindow ?: run { SystemClock.sleep(100); continue }
+            val svc = AgentAccessibilityService.instance
+            if (svc == null) {
+                SystemClock.sleep(100)
+                continue
+            }
+            val root = svc.rootInActiveWindow
+            if (root == null) {
+                SystemClock.sleep(100)
+                continue
+            }
             var focused: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused == null) focused = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
             if (focused != null) {
