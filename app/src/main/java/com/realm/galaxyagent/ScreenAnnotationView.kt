@@ -1,6 +1,7 @@
 package com.realm.galaxyagent
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -15,7 +16,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class AnnotationKind { BOX, ARROW, CIRCLE, LINE, TRIANGLE, STAR, HEART, TEXT, SKETCH }
+enum class AnnotationKind { BOX, ARROW, CIRCLE, LINE, TRIANGLE, STAR, HEART, TEXT, SKETCH, IMAGE }
 
 data class ScreenAnnotation(
     val kind: AnnotationKind,
@@ -26,7 +27,9 @@ data class ScreenAnnotation(
     val label: String = "",
     val colorHex: Int = Color.parseColor("#00E5FF"),
     val normalized: Boolean = false,
-    val paths: List<List<Pair<Float, Float>>> = emptyList()
+    val paths: List<List<Pair<Float, Float>>> = emptyList(),
+    val bitmap: Bitmap? = null,
+    val subLabel: String = ""
 )
 
 /**
@@ -200,6 +203,9 @@ class ScreenAnnotationView(context: Context) : View(context) {
                 AnnotationKind.SKETCH -> {
                     drawAnimatedSketch(canvas, item, w, h, baseColor, sketchProgress)
                 }
+                AnnotationKind.IMAGE -> {
+                    drawImageCard(canvas, item, w, h, baseColor, shapeProgress)
+                }
                 AnnotationKind.TEXT -> {
                     drawHeroTextCard(canvas, item.label.ifBlank { "Galaxy Agent" }, x1, y1, baseColor, w, h, shapeProgress)
                 }
@@ -207,6 +213,65 @@ class ScreenAnnotationView(context: Context) : View(context) {
         }
 
         postInvalidateOnAnimation()
+    }
+
+    private fun drawImageCard(
+        canvas: Canvas,
+        item: ScreenAnnotation,
+        screenW: Float,
+        screenH: Float,
+        baseColor: Int,
+        progress: Float
+    ) {
+        val bmp = item.bitmap ?: return
+        val cardSize = min(screenW * 0.72f, screenH * 0.36f)
+        val extraH = dp(64f)
+        val cardW = cardSize + dp(28f)
+        val cardH = cardSize + extraH
+        val cx = screenW * 0.5f
+        val cy = screenH * 0.45f
+
+        // Snappy spring-like pop overshoot on reveal.
+        val pop = if (progress < 0.72f) {
+            0.78f + (progress / 0.72f) * 0.26f
+        } else {
+            1.04f - ((progress - 0.72f) / 0.28f) * 0.04f
+        }
+
+        canvas.save()
+        canvas.scale(pop, pop, cx, cy)
+        val left = cx - cardW * 0.5f
+        val top = cy - cardH * 0.5f
+        rect.set(left, top, left + cardW, top + cardH)
+
+        labelBgPaint.color = Color.parseColor("#D9080D1A")
+        canvas.drawRoundRect(rect, dp(28f), dp(28f), labelBgPaint)
+        labelBgPaint.color = Color.parseColor("#E0070C18")
+
+        // Type-colored inner radial aura glow behind artwork.
+        fillPaint.color = Color.argb(62, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+        canvas.drawCircle(cx, top + dp(18f) + cardSize * 0.5f, cardSize * 0.42f, fillPaint)
+
+        // Glowing animated border.
+        path.reset()
+        path.addRoundRect(rect, dp(28f), dp(28f), Path.Direction.CW)
+        drawAnimatedPath(canvas, path, progress.coerceAtLeast(0.15f))
+
+        // Draw crisp Pokémon artwork preserving aspect ratio.
+        val imgRect = RectF(left + dp(14f), top + dp(14f), left + dp(14f) + cardSize, top + dp(14f) + cardSize)
+        canvas.drawBitmap(bmp, null, imgRect, null)
+
+        // Title & type subtitle inside the bottom of the card.
+        heroTextPaint.textSize = sp(19f)
+        heroSubPaint.textSize = sp(12f)
+        heroSubPaint.color = baseColor
+        val title = item.label.ifBlank { "Pokémon" }
+        canvas.drawText(title, cx, imgRect.bottom + dp(20f), heroTextPaint)
+        if (item.subLabel.isNotBlank()) {
+            canvas.drawText(item.subLabel, cx, imgRect.bottom + dp(38f), heroSubPaint)
+        }
+        heroSubPaint.color = Color.parseColor("#B0C4DE")
+        canvas.restore()
     }
 
     private fun drawAnimatedPath(canvas: Canvas, src: Path, progress: Float) {
@@ -244,18 +309,24 @@ class ScreenAnnotationView(context: Context) : View(context) {
         val total = strokes.size.toFloat()
         val revealedStrokes = progress * total
 
-        // Faint glass backing pad so sketches pop over busy home screens / apps.
+        // UNIFORM aspect-ratio-preserving square viewport centered on screen
+        // (fixes the 2.2x tall vertical distortion on 9:20 Galaxy screens!).
+        val side = min(screenW * 0.84f, screenH * 0.44f)
+        val offsetX = (screenW - side) * 0.5f
+        val offsetY = (screenH - side) * 0.44f
+        val mapX: (Float) -> Float = { px -> if (item.normalized) offsetX + (px / 1000f) * side else px }
+        val mapY: (Float) -> Float = { py -> if (item.normalized) offsetY + (py / 1000f) * side else py }
+
+        // Crisp translucent glass showcase backing pad.
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxX = Float.MIN_VALUE
         var maxY = Float.MIN_VALUE
-        val scaleX = if (item.normalized) screenW / 1000f else 1f
-        val scaleY = if (item.normalized) screenH / 1000f else 1f
 
         for (poly in strokes) {
             for ((px, py) in poly) {
-                val x = px * scaleX
-                val y = py * scaleY
+                val x = mapX(px)
+                val y = mapY(py)
                 if (x < minX) minX = x
                 if (y < minY) minY = y
                 if (x > maxX) maxX = x
@@ -264,15 +335,15 @@ class ScreenAnnotationView(context: Context) : View(context) {
         }
         if (minX < maxX && minY < maxY) {
             rect.set(
-                (minX - dp(22f)).coerceAtLeast(dp(12f)),
-                (minY - dp(22f)).coerceAtLeast(dp(42f)),
-                (maxX + dp(22f)).coerceAtMost(screenW - dp(12f)),
+                (minX - dp(24f)).coerceAtLeast(dp(12f)),
+                (minY - dp(24f)).coerceAtLeast(dp(42f)),
+                (maxX + dp(24f)).coerceAtMost(screenW - dp(12f)),
                 (maxY + dp(26f)).coerceAtMost(screenH - dp(32f))
             )
-            labelBgPaint.color = Color.parseColor("#B8060B16")
-            canvas.drawRoundRect(rect, dp(24f), dp(24f), labelBgPaint)
-            labelBorderPaint.color = Color.argb(120, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            canvas.drawRoundRect(rect, dp(24f), dp(24f), labelBorderPaint)
+            labelBgPaint.color = Color.parseColor("#C8060B16")
+            canvas.drawRoundRect(rect, dp(26f), dp(26f), labelBgPaint)
+            labelBorderPaint.color = Color.argb(135, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+            canvas.drawRoundRect(rect, dp(26f), dp(26f), labelBorderPaint)
             labelBgPaint.color = Color.parseColor("#E0070C18")
         }
 
@@ -283,21 +354,19 @@ class ScreenAnnotationView(context: Context) : View(context) {
             val segProgress = (revealedStrokes - idx).coerceIn(0f, 1f)
             if (segProgress <= 0f) break
             path.reset()
-            val x0 = poly[0].first * scaleX
-            val y0 = poly[0].second * scaleY
-            path.moveTo(x0, y0)
+            path.moveTo(mapX(poly[0].first), mapY(poly[0].second))
             if (poly.size >= 4) {
                 for (i in 1 until poly.size - 1) {
-                    val cx = poly[i].first * scaleX
-                    val cy = poly[i].second * scaleY
-                    val nx = poly[i + 1].first * scaleX
-                    val ny = poly[i + 1].second * scaleY
+                    val cx = mapX(poly[i].first)
+                    val cy = mapY(poly[i].second)
+                    val nx = mapX(poly[i + 1].first)
+                    val ny = mapY(poly[i + 1].second)
                     path.quadTo(cx, cy, (cx + nx) * 0.5f, (cy + ny) * 0.5f)
                 }
-                path.lineTo(poly.last().first * scaleX, poly.last().second * scaleY)
+                path.lineTo(mapX(poly.last().first), mapY(poly.last().second))
             } else {
                 for (i in 1 until poly.size) {
-                    path.lineTo(poly[i].first * scaleX, poly[i].second * scaleY)
+                    path.lineTo(mapX(poly[i].first), mapY(poly[i].second))
                 }
             }
             drawAnimatedPath(canvas, path, segProgress)
@@ -428,6 +497,11 @@ object SketchPresets {
             k.contains("rocket") || k.contains("spaceship") -> rocket()
             k.contains("tree") -> tree()
             k.contains("butterfly") -> butterfly()
+            k.contains("pokeball") || k.contains("poke ball") -> pokeball()
+            k.contains("pikachu") -> pikachu()
+            k.contains("square") || k.contains("box") || k.contains("cube") -> square()
+            k.contains("rectangle") || k.contains("rect") -> rectangle()
+            k.contains("diamond") || k.contains("rhombus") -> diamond()
             k.contains("house") || k.contains("home") -> house()
             k.contains("smiley") || k.contains("smile") || k.contains("happy face") || k.contains("emoji") -> smiley()
             k.contains("sun") -> sun()
@@ -654,5 +728,45 @@ object SketchPresets {
         // Lower wings
         listOf(478f to 508f, 304f to 534f, 294f to 656f, 418f to 678f, 480f to 580f),
         listOf(522f to 508f, 696f to 534f, 706f to 656f, 582f to 678f, 520f to 580f)
+    )
+
+    private fun pokeball(): List<List<Pair<Float, Float>>> = listOf(
+        arcCircle(500f, 500f, 260f, 260f, 36),
+        listOf(240f to 500f, 415f to 500f),
+        listOf(585f to 500f, 760f to 500f),
+        arcCircle(500f, 500f, 85f, 85f, 24),
+        arcCircle(500f, 500f, 42f, 42f, 18)
+    )
+
+    private fun pikachu(): List<List<Pair<Float, Float>>> = listOf(
+        // Face outline
+        arcCircle(500f, 520f, 210f, 190f, 30),
+        // Left & right long ears
+        listOf(342f to 402f, 250f to 166f, 418f to 342f),
+        listOf(658f to 402f, 750f to 166f, 582f to 342f),
+        // Ear tip bands
+        listOf(272f to 224f, 326f to 248f),
+        listOf(728f to 224f, 674f to 248f),
+        // Eyes
+        arcCircle(418f, 488f, 24f, 24f, 16),
+        arcCircle(582f, 488f, 24f, 24f, 16),
+        // Red cheeks
+        arcCircle(342f, 578f, 36f, 30f, 16),
+        arcCircle(658f, 578f, 36f, 30f, 16),
+        // Nose & smile
+        listOf(486f to 532f, 514f to 532f, 500f to 548f, 486f to 532f),
+        listOf(446f to 580f, 474f to 602f, 500f to 582f, 526f to 602f, 554f to 580f)
+    )
+
+    private fun square(): List<List<Pair<Float, Float>>> = listOf(
+        listOf(260f to 260f, 740f to 260f, 740f to 740f, 260f to 740f, 260f to 260f)
+    )
+
+    private fun rectangle(): List<List<Pair<Float, Float>>> = listOf(
+        listOf(180f to 310f, 820f to 310f, 820f to 690f, 180f to 690f, 180f to 310f)
+    )
+
+    private fun diamond(): List<List<Pair<Float, Float>>> = listOf(
+        listOf(500f to 200f, 790f to 500f, 500f to 800f, 210f to 500f, 500f to 200f)
     )
 }

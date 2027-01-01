@@ -176,13 +176,18 @@ object FrostedTokens {
 
     val BackdropBlurRadius: Dp = 26.dp
 
+    // Snappy bouncy spring physics (fast initial launch + lively controlled overshoot).
     val PressSpring = spring<Float>(
-        dampingRatio = 0.62f,
-        stiffness = 480f
+        dampingRatio = 0.50f,
+        stiffness = 560f
     )
     val RevealSpring = spring<Float>(
-        dampingRatio = 0.86f,
-        stiffness = 420f
+        dampingRatio = 0.64f,
+        stiffness = 430f
+    )
+    val BounceSwitchSpring = spring<Float>(
+        dampingRatio = 0.58f,
+        stiffness = 460f
     )
 }
 
@@ -351,7 +356,7 @@ fun FrostedPill(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
+        targetValue = if (pressed) 0.90f else 1f,
         animationSpec = FrostedTokens.PressSpring,
         label = "pillScale"
     )
@@ -397,7 +402,7 @@ fun FrostedButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.92f else 1f,
         animationSpec = FrostedTokens.PressSpring,
         label = "btnScale"
     )

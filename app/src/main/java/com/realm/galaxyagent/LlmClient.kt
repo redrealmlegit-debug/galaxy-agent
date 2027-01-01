@@ -38,6 +38,14 @@ data class LlmResult(
     val latencyMs: Long = 0L
 )
 
+data class ModelOption(
+    val id: String,
+    val label: String,
+    val isFree: Boolean,
+    val supportsVision: Boolean = true,
+    val note: String = ""
+)
+
 class LlmClient(
     private val context: Context,
     private val prefs: SharedPreferences
@@ -405,6 +413,171 @@ class LlmClient(
             expectJson = false,
             timeoutMs = 16000
         )
+    }
+
+    fun getCuratedModels(mode: LlmMode): List<ModelOption> = when (mode) {
+        LlmMode.OPENROUTER -> listOf(
+            ModelOption("openrouter/free", "OpenRouter Auto (Free)", isFree = true, supportsVision = true, note = "Auto free"),
+            ModelOption("google/gemma-3-27b-it:free", "Gemma 3 27B IT", isFree = true, supportsVision = true, note = "Vision"),
+            ModelOption("google/gemma-3-12b-it:free", "Gemma 3 12B IT", isFree = true, supportsVision = true, note = "Fast"),
+            ModelOption("meta-llama/llama-3.2-11b-vision-instruct:free", "Llama 3.2 11B Vision", isFree = true, supportsVision = true, note = "Vision"),
+            ModelOption("qwen/qwen2.5-vl-32b-instruct:free", "Qwen 2.5 VL 32B", isFree = true, supportsVision = true, note = "Vision"),
+            ModelOption("mistralai/mistral-small-3.1-24b-instruct:free", "Mistral Small 3.1", isFree = true, supportsVision = true, note = "Vision"),
+            ModelOption("google/gemini-2.5-flash", "Gemini 2.5 Flash", isFree = false, supportsVision = true, note = "Low cost"),
+            ModelOption("openai/gpt-4o-mini", "GPT-4o Mini", isFree = false, supportsVision = true, note = "Fast"),
+            ModelOption("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5", isFree = false, supportsVision = true, note = "Smart"),
+            ModelOption("openrouter/auto", "OpenRouter Auto", isFree = false, supportsVision = true, note = "Best")
+        )
+        LlmMode.GEMINI -> listOf(
+            ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", isFree = true, supportsVision = true, note = "Free tier"),
+            ModelOption("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", isFree = true, supportsVision = true, note = "Free tier"),
+            ModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", isFree = true, supportsVision = true, note = "Free tier"),
+            ModelOption("gemini-2.5-pro", "Gemini 2.5 Pro", isFree = false, supportsVision = true, note = "Paid/quota")
+        )
+        LlmMode.OPENAI -> listOf(
+            ModelOption("gpt-4.1-mini", "GPT-4.1 Mini", isFree = false, supportsVision = true, note = "Fast"),
+            ModelOption("gpt-4.1", "GPT-4.1", isFree = false, supportsVision = true, note = "Smart"),
+            ModelOption("gpt-4o-mini", "GPT-4o Mini", isFree = false, supportsVision = true, note = "Affordable"),
+            ModelOption("gpt-4o", "GPT-4o", isFree = false, supportsVision = true, note = "Vision")
+        )
+        LlmMode.CLAUDE -> listOf(
+            ModelOption("claude-sonnet-4-5", "Claude Sonnet 4.5", isFree = false, supportsVision = true, note = "Balanced"),
+            ModelOption("claude-haiku-4-5", "Claude Haiku 4.5", isFree = false, supportsVision = true, note = "Fast"),
+            ModelOption("claude-opus-4-1", "Claude Opus 4.1", isFree = false, supportsVision = true, note = "Flagship")
+        )
+        LlmMode.OLLAMA -> listOf(
+            ModelOption("llama3.2-vision", "Llama 3.2 Vision", isFree = true, supportsVision = true, note = "Local"),
+            ModelOption("gemma3:4b", "Gemma 3 4B", isFree = true, supportsVision = true, note = "Local"),
+            ModelOption("qwen2.5vl:7b", "Qwen 2.5 VL 7B", isFree = true, supportsVision = true, note = "Local")
+        )
+        LlmMode.LOCAL -> emptyList()
+    }
+
+    /** Fetches live available models for OpenRouter, Gemini, or Ollama with FREE/PAID tagging. */
+    suspend fun fetchAvailableModels(
+        mode: LlmMode,
+        apiKey: String = getApiKey(mode),
+        endpoint: String = getEndpoint(mode)
+    ): List<ModelOption> = withContext(Dispatchers.IO) {
+        val fallback = getCuratedModels(mode)
+        when (mode) {
+            LlmMode.OPENROUTER -> {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL("https://openrouter.ai/api/v1/models").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 9000
+                        readTimeout = 10000
+                        setRequestProperty("Accept", "application/json")
+                        if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer ${cleanApiKey(apiKey)}")
+                    }
+                    if (conn.responseCode !in 200..299) return@withContext fallback
+                    val body = readStream(conn.inputStream)
+                    val data = JSONObject(body).optJSONArray("data") ?: return@withContext fallback
+                    val out = mutableListOf<ModelOption>()
+                    for (i in 0 until data.length()) {
+                        val o = data.optJSONObject(i) ?: continue
+                        val id = o.optString("id", "").trim()
+                        if (id.isEmpty()) continue
+                        val name = o.optString("name", id).trim().ifBlank { id }
+                        val pricing = o.optJSONObject("pricing")
+                        val promptPrice = pricing?.optString("prompt", "1")?.toDoubleOrNull() ?: 1.0
+                        val compPrice = pricing?.optString("completion", "1")?.toDoubleOrNull() ?: 1.0
+                        val isFree = id.endsWith(":free") || (promptPrice == 0.0 && compPrice == 0.0)
+                        val modality = o.optJSONObject("architecture")?.optString("modality", "")?.lowercase() ?: ""
+                        val vision = modality.contains("image") || id.contains("vision") || id.contains("vl") || id.contains("gemini") || id.contains("gemma-3")
+                        out.add(
+                            ModelOption(
+                                id = id,
+                                label = name.take(34),
+                                isFree = isFree,
+                                supportsVision = vision,
+                                note = if (vision) "Vision" else "Text"
+                            )
+                        )
+                    }
+                    val sorted = out.sortedWith(
+                        compareByDescending<ModelOption> { it.isFree }
+                            .thenByDescending { it.supportsVision }
+                            .thenBy { it.label.lowercase() }
+                    )
+                    if (sorted.isEmpty()) fallback else sorted.take(60)
+                } catch (_: Exception) {
+                    fallback
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            LlmMode.GEMINI -> {
+                if (apiKey.isBlank()) return@withContext fallback
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL("https://generativelanguage.googleapis.com/v1beta/models").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 9000
+                        readTimeout = 9000
+                        setRequestProperty("x-goog-api-key", cleanApiKey(apiKey))
+                    }
+                    if (conn.responseCode !in 200..299) return@withContext fallback
+                    val models = JSONObject(readStream(conn.inputStream)).optJSONArray("models") ?: return@withContext fallback
+                    val out = mutableListOf<ModelOption>()
+                    for (i in 0 until models.length()) {
+                        val o = models.optJSONObject(i) ?: continue
+                        val rawName = o.optString("name", "").removePrefix("models/")
+                        if (!rawName.startsWith("gemini")) continue
+                        val methods = o.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
+                        if (!methods.contains("generateContent")) continue
+                        val display = o.optString("displayName", rawName).ifBlank { rawName }
+                        val isFreeTier = rawName.contains("flash")
+                        out.add(
+                            ModelOption(
+                                id = rawName,
+                                label = display.take(30),
+                                isFree = isFreeTier,
+                                supportsVision = true,
+                                note = if (isFreeTier) "Free tier" else "Paid/quota"
+                            )
+                        )
+                    }
+                    val sorted = out.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenByDescending { it.id })
+                    if (sorted.isEmpty()) fallback else sorted.take(25)
+                } catch (_: Exception) {
+                    fallback
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            LlmMode.OLLAMA -> {
+                var conn: HttpURLConnection? = null
+                try {
+                    val base = endpoint.trim().trimEnd('/').substringBefore("/api").substringBefore("/v1")
+                    conn = (URL("$base/api/tags").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                    }
+                    if (conn.responseCode !in 200..299) return@withContext fallback
+                    val arr = JSONObject(readStream(conn.inputStream)).optJSONArray("models") ?: return@withContext fallback
+                    val out = mutableListOf<ModelOption>()
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                        if (name.isEmpty()) continue
+                        out.add(
+                            ModelOption(
+                                id = name,
+                                label = name.take(28),
+                                isFree = true,
+                                supportsVision = name.contains("vision") || name.contains("llava") || name.contains("gemma3") || name.contains("vl"),
+                                note = "Local"
+                            )
+                        )
+                    }
+                    if (out.isEmpty()) fallback else out
+                } catch (_: Exception) {
+                    fallback
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            else -> fallback
+        }
     }
 
     suspend fun testConnection(

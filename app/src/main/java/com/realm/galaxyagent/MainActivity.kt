@@ -320,6 +320,8 @@ class MainActivity : ComponentActivity() {
         var liveAutoAct by remember { mutableStateOf(llmClient.getSavedLiveAutoAct()) }
         var liveGoal by remember { mutableStateOf(llmClient.getSavedLiveGoal()) }
         var modelList by remember { mutableStateOf<List<File>>(modelManager.listModels()) }
+        var availableModels by remember { mutableStateOf(llmClient.getCuratedModels(llmMode)) }
+        var isLoadingModels by remember { mutableStateOf(false) }
         var commandInput by remember { mutableStateOf("") }
         var isTestingConnection by remember { mutableStateOf(false) }
 
@@ -988,6 +990,9 @@ class MainActivity : ComponentActivity() {
                             FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FrostedPill("Pikachu") { commandInput = "draw pikachu"; executeCommand("draw pikachu") }
+                                    FrostedPill("Charizard") { commandInput = "draw charizard"; executeCommand("draw charizard") }
+                                    FrostedPill("Pokéball") { commandInput = "draw pokeball"; executeCommand("draw pokeball") }
                                     FrostedPill("Draw Horse") { commandInput = "draw a horse"; executeCommand("draw a horse") }
                                     FrostedPill("Draw Cat") { commandInput = "draw a cat"; executeCommand("draw a cat") }
                                     FrostedPill("BDTS Maps") { commandInput = "show BDTS on the map"; executeCommand("show BDTS on the map") }
@@ -1477,7 +1482,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             // ===== SETTINGS SECTION =====
                             // AI Providers Card
-                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                            FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 0) {
                                 Text("AI Providers", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     LlmMode.values().forEach { provider ->
@@ -1485,13 +1490,14 @@ class MainActivity : ComponentActivity() {
                                             selected = llmMode == provider,
                                             onClick = {
                                                 llmMode = provider
+                                                availableModels = llmClient.getCuratedModels(provider)
                                                 saveSettings(false)
                                                 appendLog("Switched provider to ${provider.displayName}")
                                             },
                                             label = { Text(provider.displayName, fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = FrostedTokens.CyanAccent.copy(alpha = 0.25f),
-                                                selectedLabelColor = FrostedTokens.CyanAccent,
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.25f),
+                                                selectedLabelColor = expressiveColors.primary,
                                                 labelColor = FrostedTokens.TextMuted
                                             )
                                         )
@@ -1535,8 +1541,117 @@ class MainActivity : ComponentActivity() {
                                         modelList.forEach { file ->
                                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                 Text("${file.name} (${String.format(Locale.US, "%.1f", file.length() / 1024.0 / 1024.0)} MB)", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                                TextButton(onClick = { copyToClipboard("path", file.absolutePath) }) { Text("Copy", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                                TextButton(onClick = { copyToClipboard("path", file.absolutePath) }) { Text("Copy", color = expressiveColors.primary, fontSize = 11.sp) }
                                                 TextButton(onClick = { modelManager.deleteModel(file); modelList = modelManager.listModels() }) { Text("Del", color = FrostedTokens.RedAccent, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Available Models Catalog (FREE in bright green, PAID in amber!)
+                                if (llmMode != LlmMode.LOCAL) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(
+                                            "Available Models (${availableModels.size})",
+                                            color = FrostedTokens.TextMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        TextButton(
+                                            enabled = !isLoadingModels,
+                                            onClick = {
+                                                isLoadingModels = true
+                                                scope.launch {
+                                                    try {
+                                                        val fetched = llmClient.fetchAvailableModels(
+                                                            mode = llmMode,
+                                                            apiKey = currentKey(llmMode),
+                                                            endpoint = currentEndpoint(llmMode)
+                                                        )
+                                                        availableModels = fetched
+                                                        val freeCnt = fetched.count { it.isFree }
+                                                        appendLog("Loaded ${fetched.size} ${llmMode.displayName} models ($freeCnt free)")
+                                                    } finally {
+                                                        isLoadingModels = false
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                if (isLoadingModels) "Loading..." else "Refresh List",
+                                                color = expressiveColors.primary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    val selectedModelId = currentModel(llmMode)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(148.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color(0x5A000000))
+                                            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        availableModels.forEach { opt ->
+                                            val isSelected = selectedModelId.equals(opt.id, ignoreCase = true)
+                                            val badgeColor = if (opt.isFree) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(
+                                                        if (isSelected) expressiveColors.primary.copy(alpha = 0.20f)
+                                                        else Color(0x18FFFFFF)
+                                                    )
+                                                    .border(
+                                                        0.8.dp,
+                                                        if (isSelected) expressiveColors.primary.copy(alpha = 0.72f) else Color(0x20FFFFFF),
+                                                        RoundedCornerShape(11.dp)
+                                                    )
+                                                    .clickable {
+                                                        when (llmMode) {
+                                                            LlmMode.GEMINI -> geminiModel = opt.id
+                                                            LlmMode.OPENAI -> openaiModel = opt.id
+                                                            LlmMode.CLAUDE -> claudeModel = opt.id
+                                                            LlmMode.OPENROUTER -> openrouterModel = opt.id
+                                                            LlmMode.OLLAMA -> ollamaModel = opt.id
+                                                            LlmMode.LOCAL -> Unit
+                                                        }
+                                                        saveSettings(false)
+                                                        appendLog("Selected ${if (opt.isFree) "FREE" else "PAID"} model: ${opt.id}")
+                                                        Toast.makeText(context, "Model: ${opt.label}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(opt.label, color = FrostedTokens.TextHigh, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(opt.id, color = FrostedTokens.TextMuted, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                if (opt.supportsVision) {
+                                                    Surface(color = expressiveColors.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(50)) {
+                                                        Text("VIS", color = expressiveColors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                    }
+                                                }
+                                                Surface(
+                                                    color = badgeColor.copy(alpha = 0.20f),
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier.border(0.7.dp, badgeColor.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                                ) {
+                                                    Text(
+                                                        if (opt.isFree) "FREE" else "PAID",
+                                                        color = badgeColor,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1592,6 +1707,16 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     FrostedButton(if (canInstallApk) "Install APK OK" else "Allow Installs", Modifier.weight(1f)) { appUpdater.openInstallPermission() }
+                                }
+                                FrostedButton("Live Chip & Now Bar Notification Settings", Modifier.fillMaxWidth()) {
+                                    runCatching {
+                                        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                        }
+                                        startActivity(i)
+                                    }.onFailure {
+                                        appendLog("Open Settings -> Notifications -> Galaxy Agent")
+                                    }
                                 }
                             }
 
@@ -1950,7 +2075,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val capsuleLift by animateFloatAsState(
-            targetValue = if (dragging) 1.06f else 1f,
+            targetValue = if (dragging) 1.09f else 1f,
             animationSpec = FrostedTokens.PressSpring,
             label = "dockLift"
         )
@@ -1995,7 +2120,7 @@ class MainActivity : ComponentActivity() {
                 val settledTargetX = (pendingTargetPage?.toFloat() ?: livePage) * itemWidthPx
                 val smoothCapsuleX by animateFloatAsState(
                     targetValue = settledTargetX,
-                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
                     label = "dockSmoothX"
                 )
                 val targetAccent = when (tabs[highlightedIndex]) {
@@ -2082,12 +2207,21 @@ class MainActivity : ComponentActivity() {
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
+                                val tabLabelScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.07f else 0.96f,
+                                    animationSpec = FrostedTokens.BounceSwitchSpring,
+                                    label = "tabLabelPop"
+                                )
                                 Text(
                                     text = label,
                                     color = if (selected) FrostedTokens.TextHigh else FrostedTokens.TextMuted,
                                     fontSize = 13.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = tabLabelScale
+                                        scaleY = tabLabelScale
+                                    }
                                 )
                             }
                         }

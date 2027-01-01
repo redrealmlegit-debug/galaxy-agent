@@ -1096,9 +1096,34 @@ class AgentExecutor(
                 onLog(msg)
                 ExecutionResult(true, msg)
             }
-            "draw_sketch", "sketch" -> {
+            "draw_sketch", "sketch", "draw_pokemon" -> {
                 ensureOverlayForDrawing()
                 val subject = action.text.ifBlank { action.target.ifBlank { action.reason } }.trim()
+                // 1) Full 1,025-Pokémon Pokédex (official artwork cached on disk, type-matched glow!).
+                if (kind == "draw_pokemon" || PokedexHelper.looksLikePokemonRequest(subject)) {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading Pokédex: $subject...")
+                    val entry = PokedexHelper.fetchPokemon(context, subject)
+                    if (entry != null) {
+                        AgentStateBus.setAnnotations(
+                            listOf(
+                                ScreenAnnotation(
+                                    kind = AnnotationKind.IMAGE,
+                                    x1 = 500f,
+                                    y1 = 450f,
+                                    label = entry.badgeTitle,
+                                    subLabel = entry.typesLabel,
+                                    colorHex = entry.colorHex,
+                                    normalized = true,
+                                    bitmap = entry.bitmap
+                                )
+                            )
+                        )
+                        val msg = "Drew ${entry.badgeTitle} (${entry.typesLabel})"
+                        onLog("Success: $msg")
+                        return ExecutionResult(true, msg)
+                    }
+                }
+                // 2) Built-in smooth Bézier offline vector presets (cat, horse, dog, pikachu, pokeball, etc.).
                 val preset = SketchPresets.byName(subject)
                 if (preset != null) {
                     AgentStateBus.setAnnotations(
@@ -1118,10 +1143,24 @@ class AgentExecutor(
                     onLog("Success: $msg")
                     ExecutionResult(true, msg)
                 } else {
+                    // 3) AI-generated vector sketch with 1 auto-retry if fewer than 3 valid strokes return.
                     AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Drawing $subject...")
-                    val aiRes = llmClient.generateDrawingSketch(subject)
-                    val parsedPaths = if (aiRes.success) parseSketchPaths(aiRes.content) else null
-                    if (parsedPaths != null && parsedPaths.first.isNotEmpty()) {
+                    var best: Pair<List<List<Pair<Float, Float>>>, Int>? = null
+                    var lastErr: String? = null
+                    for (attempt in 1..2) {
+                        val aiRes = llmClient.generateDrawingSketch(subject)
+                        if (aiRes.success) {
+                            val parsedPaths = parseSketchPaths(aiRes.content)
+                            if (parsedPaths != null && (best == null || parsedPaths.first.size > best.first.size)) {
+                                best = parsedPaths
+                            }
+                            if (best != null && best.first.size >= 3) break
+                        } else {
+                            lastErr = aiRes.error
+                            if (attempt == 1) break
+                        }
+                    }
+                    if (best != null && best.first.isNotEmpty()) {
                         AgentStateBus.setAnnotations(
                             listOf(
                                 ScreenAnnotation(
@@ -1129,17 +1168,17 @@ class AgentExecutor(
                                     x1 = 0f,
                                     y1 = 0f,
                                     label = subject.replaceFirstChar { it.uppercase() },
-                                    colorHex = parsedPaths.second,
+                                    colorHex = best.second,
                                     normalized = true,
-                                    paths = parsedPaths.first
+                                    paths = best.first
                                 )
                             )
                         )
-                        val msg = "Drew $subject on screen!"
+                        val msg = "Drew $subject on screen (${best.first.size} strokes)!"
                         onLog("Success: $msg")
                         ExecutionResult(true, msg)
                     } else {
-                        val err = "Could not sketch \"$subject\": ${aiRes.error ?: "check AI API key in Settings"}"
+                        val err = "Could not sketch \"$subject\": ${lastErr ?: "check AI API key in Settings"}"
                         onLog("Error: $err")
                         ExecutionResult(false, err)
                     }
@@ -1362,7 +1401,11 @@ class AgentExecutor(
             val colorStr = obj.optString("color", "#64FFDA").trim()
             val color = runCatching { android.graphics.Color.parseColor(colorStr) }.getOrDefault(android.graphics.Color.parseColor("#64FFDA"))
             val arr = obj.optJSONArray("paths") ?: return null
-            val strokes = mutableListOf<List<Pair<Float, Float>>>()
+            val rawStrokes = mutableListOf<List<Pair<Float, Float>>>()
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = Float.MIN_VALUE
+            var maxY = Float.MIN_VALUE
             for (i in 0 until arr.length()) {
                 val polyArr = arr.optJSONArray(i) ?: continue
                 val pts = mutableListOf<Pair<Float, Float>>()
@@ -1371,12 +1414,32 @@ class AgentExecutor(
                     if (p.length() >= 2) {
                         val px = p.optDouble(0, Double.NaN)
                         val py = p.optDouble(1, Double.NaN)
-                        if (px.isFinite() && py.isFinite()) pts.add(px.toFloat().coerceIn(0f, 1000f) to py.toFloat().coerceIn(0f, 1000f))
+                        if (px.isFinite() && py.isFinite()) {
+                            val fx = px.toFloat()
+                            val fy = py.toFloat()
+                            pts.add(fx to fy)
+                            if (fx < minX) minX = fx
+                            if (fy < minY) minY = fy
+                            if (fx > maxX) maxX = fx
+                            if (fy > maxY) maxY = fy
+                        }
                     }
                 }
-                if (pts.size >= 2) strokes.add(pts)
+                if (pts.size >= 2) rawStrokes.add(pts)
             }
-            if (strokes.isEmpty()) null else strokes to color
+            if (rawStrokes.isEmpty()) return null
+            val bw = (maxX - minX).coerceAtLeast(1f)
+            val bh = (maxY - minY).coerceAtLeast(1f)
+            // Uniformly scale & center ANY coordinate range cleanly into 120..880 (preserving aspect ratio!).
+            val scale = 760f / maxOf(bw, bh)
+            val cx = (minX + maxX) * 0.5f
+            val cy = (minY + maxY) * 0.5f
+            val normalized = rawStrokes.map { stroke ->
+                stroke.map { (x, y) ->
+                    (500f + (x - cx) * scale).coerceIn(60f, 940f) to (500f + (y - cy) * scale).coerceIn(60f, 940f)
+                }
+            }
+            normalized to color
         } catch (_: Exception) {
             null
         }
@@ -1705,7 +1768,8 @@ class AgentExecutor(
         val lower = content.lowercase()
         return when {
             lower == "circle" || lower == "ring" -> AgentAction(action = "draw_circle", x = 500f, y = 460f, x2 = 180f)
-            lower == "box" || lower == "square" || lower == "rectangle" -> AgentAction(action = "draw_box", x = 220f, y = 360f, x2 = 780f, y2 = 580f)
+            lower == "square" || lower == "rectangle" || lower == "diamond" -> AgentAction(action = "draw_sketch", text = lower)
+            lower == "box" -> AgentAction(action = "draw_box", x = 220f, y = 360f, x2 = 780f, y2 = 580f)
             lower == "arrow" -> AgentAction(action = "draw_arrow", x = 220f, y = 340f, x2 = 760f, y2 = 560f)
             lower == "line" -> AgentAction(action = "draw_line", x = 180f, y = 480f, x2 = 820f, y2 = 480f)
             lower == "triangle" -> AgentAction(action = "draw_triangle", x = 500f, y = 470f, x2 = 220f)
