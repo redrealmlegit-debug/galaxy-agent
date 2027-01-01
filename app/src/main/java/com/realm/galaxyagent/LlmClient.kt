@@ -227,7 +227,7 @@ class LlmClient(
         val sys = """
             You are Galaxy Agent Widget Designer. Design a cohesive, gallery-grade AMOLED frosted-glass Android home-screen widget matching the user's vibe & apps.
             Return ONLY ONE compact JSON object (no markdown, no explanation):
-            {"title":"Short Title","subtitle":"Short Subtitle","theme":"CYAN|VIOLET|MINT|AMBER|ROSE|OBSIDIAN","accent_hex":"#80D8FF","bg_start":"#111A2E","bg_end":"#050811","shortcuts":[{"label":"Photos","query":"Google Photos"},{"label":"Gallery","query":"Samsung Gallery"},{"label":"Clock","query":"Clock"},{"label":"Finder","query":"com.samsung.android.app.galaxyfinder"}]}
+            {"title":"Short Title","subtitle":"Short Subtitle","style":"PILL_HUB|BENTO_GRID|AT_A_GLANCE|COMPACT_DOCK","theme":"EXPRESSIVE_SYNC|CYAN|VIOLET|MINT|AMBER|ROSE|OBSIDIAN","accent_hex":"#80D8FF","bg_start":"#111A2E","bg_end":"#050811","shortcuts":[{"label":"Photos","query":"Google Photos"},{"label":"Gallery","query":"Samsung Gallery"},{"label":"Clock","query":"Clock"},{"label":"Finder","query":"com.samsung.android.app.galaxyfinder"}]}
             Design rules:
             - Title: crisp 1–3 words (max 22 chars). Subtitle: helpful 2–4 word mood/tag (max 32 chars).
             - Pick harmonious tonal dark backgrounds for bg_start (#0D..#2A hex range) and bg_end (#04..#12 hex range) that make accent_hex pop with high contrast (never pure white/gray mush or harsh neon green on red).
@@ -449,25 +449,33 @@ class LlmClient(
         }
 
         val normalizedEndpoint = normalizeEndpoint(mode, endpoint)
-        val targets = if (mode == LlmMode.GEMINI) {
-            linkedSetOf(model.ifEmpty { DEFAULT_GEMINI_MODEL }, DEFAULT_GEMINI_MODEL, FALLBACK_GEMINI_MODEL)
-                .map { m -> "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent" }
-        } else {
-            listOf(normalizedEndpoint)
-        }
-
-        val body = when (mode) {
-            LlmMode.GEMINI -> buildGeminiPayload(systemPrompt, userMessage, screenshotBase64, expectJson)
-            LlmMode.CLAUDE -> buildClaudePayload(model, systemPrompt, userMessage, screenshotBase64)
-            LlmMode.OLLAMA -> buildOllamaPayload(model, systemPrompt, userMessage, screenshotBase64)
-            LlmMode.OPENAI, LlmMode.OPENROUTER, LlmMode.LOCAL ->
-                buildOpenAiPayload(mode, model, systemPrompt, userMessage, screenshotBase64)
+        val targets: List<Pair<String, String>> = when (mode) {
+            LlmMode.GEMINI -> linkedSetOf(model.ifEmpty { DEFAULT_GEMINI_MODEL }, DEFAULT_GEMINI_MODEL, FALLBACK_GEMINI_MODEL)
+                .map { m -> "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent" to m }
+            LlmMode.OPENROUTER -> linkedSetOf(
+                model.ifBlank { DEFAULT_OPENROUTER_MODEL },
+                DEFAULT_OPENROUTER_MODEL,
+                "openrouter/auto",
+                "meta-llama/llama-3.2-11b-vision-instruct:free"
+            ).map { m -> normalizedEndpoint to m }
+            else -> listOf(normalizedEndpoint to model)
         }
 
         var lastResult = LlmResult(false, error = "No endpoints attempted")
-        for (ep in targets) {
+        for ((ep, targetModel) in targets) {
+            val body = when (mode) {
+                LlmMode.GEMINI -> buildGeminiPayload(systemPrompt, userMessage, screenshotBase64, expectJson)
+                LlmMode.CLAUDE -> buildClaudePayload(targetModel, systemPrompt, userMessage, screenshotBase64)
+                LlmMode.OLLAMA -> buildOllamaPayload(targetModel, systemPrompt, userMessage, screenshotBase64)
+                LlmMode.OPENAI, LlmMode.OPENROUTER, LlmMode.LOCAL ->
+                    buildOpenAiPayload(mode, targetModel, systemPrompt, userMessage, screenshotBase64)
+            }
             val start = System.currentTimeMillis()
-            val safeLabel = if (mode == LlmMode.GEMINI) ep.substringAfterLast('/') else ep
+            val safeLabel = when (mode) {
+                LlmMode.GEMINI -> ep.substringAfterLast('/')
+                LlmMode.OPENROUTER -> "openrouter/$targetModel"
+                else -> ep
+            }
             Log.i(TAG, "POST ${mode.name} -> $safeLabel (vision=${!screenshotBase64.isNullOrBlank()})")
             var conn: HttpURLConnection? = null
             try {
@@ -489,6 +497,7 @@ class LlmClient(
                             setRequestProperty("Authorization", "Bearer $apiKey")
                             setRequestProperty("HTTP-Referer", "https://github.com/redrealmlegit-debug/galaxy-agent")
                             setRequestProperty("X-Title", "Galaxy Agent")
+                            setRequestProperty("X-OpenRouter-Title", "Galaxy Agent")
                         }
                         LlmMode.OLLAMA -> {
                             if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
@@ -505,6 +514,7 @@ class LlmClient(
                     Log.w(TAG, "HTTP $code from $safeLabel (${latency}ms): $friendly")
                     lastResult = LlmResult(false, error = friendly, httpCode = code, endpoint = safeLabel, latencyMs = latency)
                     if (mode == LlmMode.GEMINI && code in listOf(400, 401, 403)) return lastResult
+                    if (mode == LlmMode.OPENROUTER && code in listOf(401, 403)) return lastResult
                     continue
                 }
                 val rawResp = readStream(conn.inputStream)
@@ -584,11 +594,12 @@ class LlmClient(
             put(JSONObject().put("role", "system").put("content", systemPrompt))
             put(JSONObject().put("role", "user").put("content", userContent))
         }
-        return JSONObject()
+        val obj = JSONObject()
             .put("model", model.ifBlank { "local" })
             .put("messages", messages)
             .put("temperature", 0.0)
-            .toString()
+            .put("max_tokens", 1200)
+        return obj.toString()
     }
 
     private fun buildClaudePayload(
@@ -672,9 +683,20 @@ class LlmClient(
             LlmResult(false, error = err?.ifBlank { null } ?: "Response missing 'choices': ${response.take(180)}", httpCode = code, endpoint = endpoint, latencyMs = latency)
         } else {
             val first = choices.getJSONObject(0)
-            val content = first.optJSONObject("message")?.optString("content") ?: first.optString("text", "")
+            val msgObj = first.optJSONObject("message")
+            val rawContent = msgObj?.opt("content")
+            val content = when (rawContent) {
+                is JSONArray -> buildString {
+                    for (i in 0 until rawContent.length()) {
+                        val b = rawContent.optJSONObject(i) ?: continue
+                        if (b.has("text")) append(b.optString("text"))
+                    }
+                }.trim()
+                is String -> rawContent.trim()
+                else -> first.optString("text", "").trim()
+            }
             if (content.isBlank()) LlmResult(false, error = "Empty completion content", httpCode = code, endpoint = endpoint, latencyMs = latency)
-            else LlmResult(true, content = content.trim(), httpCode = code, endpoint = endpoint, latencyMs = latency)
+            else LlmResult(true, content = content, httpCode = code, endpoint = endpoint, latencyMs = latency)
         }
     } catch (e: Exception) {
         LlmResult(false, error = "Malformed JSON: ${e.message}. Body: ${response.take(180)}", httpCode = code, endpoint = endpoint, latencyMs = latency)
@@ -731,12 +753,16 @@ class LlmClient(
     private fun formatHttpError(mode: LlmMode, code: Int, rawBody: String, endpoint: String): String {
         val apiMessage = runCatching {
             val json = JSONObject(rawBody)
-            json.optJSONObject("error")?.optString("message") ?: json.optString("error").ifBlank { json.optString("message") }
+            val errObj = json.optJSONObject("error")
+            val base = errObj?.optString("message") ?: json.optString("error").ifBlank { json.optString("message") }
+            val metaRaw = errObj?.optJSONObject("metadata")?.optString("raw")?.takeIf { it.isNotBlank() }
+            if (metaRaw != null && !base.contains(metaRaw)) "$base ($metaRaw)" else base
         }.getOrNull()?.takeIf { it.isNotBlank() }
 
         val label = when (code) {
             400 -> "HTTP 400 Bad Request"
             401 -> "HTTP 401 Invalid ${mode.displayName} API key"
+            402 -> "HTTP 402 Insufficient ${mode.displayName} credits (try a :free model or add credits)"
             403 -> "HTTP 403 ${mode.displayName} key rejected/restricted"
             404 -> "HTTP 404 Model/endpoint not found ($endpoint)"
             429 -> "HTTP 429 Quota/rate limit exceeded"

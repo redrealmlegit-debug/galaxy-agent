@@ -92,7 +92,17 @@ class AppLauncher(private val context: Context) {
             "no wifi games" to "com.JindoBlu.OfflineGames",
             "watersort" to "com.JindoBlu.OfflineGames",
             "water sort" to "com.JindoBlu.OfflineGames",
-            "water sort puzzle" to "com.JindoBlu.OfflineGames"
+            "water sort puzzle" to "com.JindoBlu.OfflineGames",
+            "roblox" to "com.roblox.client",
+            "minecraft" to "com.mojang.minecraftpe",
+            "discord" to "com.discord",
+            "spotify" to "com.spotify.music",
+            "netflix" to "com.netflix.mediaclient",
+            "instagram" to "com.instagram.android",
+            "snapchat" to "com.snapchat.android",
+            "whatsapp" to "com.whatsapp",
+            "bgmi" to "com.pubg.imobile",
+            "free fire" to "com.dts.freefireth"
         )
 
         private val SETTINGS_ACTIONS = mapOf(
@@ -788,18 +798,40 @@ class AppLauncher(private val context: Context) {
         return AppLaunchResult(true, "Opened Stopwatch in Clock", opened.packageName)
     }
 
+    /** Resolves a widget shortcut label/query to an installed package name (used for rendering real app icons). */
+    fun resolvePackageForWidget(rawQuery: String): String? {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return null
+        if (q.contains('.') && !q.contains(' ')) {
+            return if (context.packageManager.getLaunchIntentForPackage(q) != null) q else null
+        }
+        val clean = q.lowercase().replace(Regex("""[,;:!?'"]+"""), " ").replace(Regex("""\s+"""), " ").trim()
+        PACKAGE_ALIASES[clean]?.let { pkg ->
+            if (context.packageManager.getLaunchIntentForPackage(pkg) != null) return pkg
+        }
+        if (clean.contains("youtube") && clean.contains("morph")) {
+            if (context.packageManager.getLaunchIntentForPackage("app.morphe.android.youtube") != null) {
+                return "app.morphe.android.youtube"
+            }
+        }
+        return resolvePackageFromCache(clean, buildCache(forceRefresh = false))?.second
+    }
+
     /**
-     * Finds an app using Samsung Finder by package -> One UI app-drawer bottom search bar
-     * -> Play Store search fallback (ONLY if neither Finder nor App Drawer search works).
+     * Strictly deterministic app lookup pipeline:
+     * 1) Launch directly by package name / alias / installed label cache
+     * 2) Search inside Samsung Finder (com.samsung.android.app.galaxyfinder) and VERIFY launch
+     * 3) If still not found/launched, open Google Play Store search automatically!
      */
     suspend fun findApp(query: String): AppLaunchResult {
         val clean = query.trim()
         if (clean.isEmpty()) return AppLaunchResult(false, "App name is empty")
 
-        // First try launching if it's already installed!
+        // Step 1: Direct package / alias / installed app launch
         val direct = openApp(clean)
         if (direct.success) return direct
 
+        // Step 2: Samsung Finder (or One UI App Drawer Search fallback)
         var finderOpened = launchSamsungFinderPackage()
         val svc = AgentAccessibilityService.instance
 
@@ -815,31 +847,38 @@ class AppLauncher(private val context: Context) {
             }
         }
 
-        if (!finderOpened) {
-            Log.i(TAG, "Samsung Finder unavailable; falling back to Play Store for '$clean'")
+        if (!finderOpened || svc == null || !waitForFocus()) {
+            Log.i(TAG, "Finder unavailable/unfocused; opening Play Store for '$clean'")
             return openPlayStoreSearch(clean)
-        }
-
-        if (svc == null) {
-            return AppLaunchResult(true, "Opened Samsung Finder for '$clean' (enable Accessibility to auto-type)")
-        }
-
-        if (!waitForFocus()) {
-            return AppLaunchResult(true, "Opened Samsung Finder for '$clean' (tap Search to type)")
         }
 
         val typed = svc.setText(clean, submit = false)
         if (!typed) {
-            return AppLaunchResult(false, "Opened Samsung Finder, but failed to type '$clean'")
+            Log.i(TAG, "Finder could not type '$clean'; opening Play Store")
+            return openPlayStoreSearch(clean)
         }
 
-        SystemClock.sleep(850)
-        val clicked = svc.findAndClickAny(listOf(clean), skipEditable = true)
-        return if (clicked) {
-            AppLaunchResult(true, "Found and opened '$clean' in Samsung Finder")
-        } else {
-            AppLaunchResult(true, "Searched '$clean' in Samsung Finder")
+        SystemClock.sleep(1500)
+        // Skip recent/no-results/play-store suggestions; tap matching app result and VERIFY launch!
+        val beforePkg = svc.activePackageName().lowercase()
+        val tapped = svc.findAndTapAny(listOf(clean), skipEditable = true)
+        if (tapped) {
+            SystemClock.sleep(1150)
+            val afterPkg = svc.activePackageName().lowercase()
+            val launchedRealApp = afterPkg.isNotBlank() &&
+                afterPkg != beforePkg &&
+                !afterPkg.contains("galaxyfinder") &&
+                !afterPkg.contains("launcher") &&
+                !afterPkg.contains("honeyboard") &&
+                !afterPkg.contains("galaxyagent")
+            if (launchedRealApp) {
+                return AppLaunchResult(true, "Found and launched '$clean' via Samsung Finder", afterPkg)
+            }
         }
+
+        // Step 3: Still not found/launched -> go straight to Play Store!
+        Log.i(TAG, "'$clean' not installed via Samsung Finder; opening Play Store")
+        return openPlayStoreSearch(clean)
     }
 
     /** Synchronous Finder helper: tries Samsung Finder package only (never opens Play Store unexpectedly). */

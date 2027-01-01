@@ -2,8 +2,17 @@ package com.realm.galaxyagent
 
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Multiple Pixel-inspired & expressive home-screen widget layouts. */
+enum class WidgetStyle(val displayName: String, val shortHint: String) {
+    PILL_HUB("Expressive Hub", "Title, Mic/Live & 4 app icons"),
+    BENTO_GRID("Bento 2×2", "Sculpted 2×2 expressive app tiles"),
+    AT_A_GLANCE("Glance + Bar", "Date greeting, Ask bar & 4 apps"),
+    COMPACT_DOCK("Compact Pill", "Minimal floating dock capsule")
+}
 
 enum class WidgetTheme(
     val displayName: String,
@@ -12,12 +21,13 @@ enum class WidgetTheme(
     val bgStartHex: Int,
     val bgEndHex: Int
 ) {
-    CYAN("Cyan", R.drawable.widget_bg_cyan, AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812")),
-    VIOLET("Violet", R.drawable.widget_bg_violet, AndroidColor.parseColor("#A855F7"), AndroidColor.parseColor("#160D2E"), AndroidColor.parseColor("#060712")),
-    MINT("Mint", R.drawable.widget_bg_mint, AndroidColor.parseColor("#64FFDA"), AndroidColor.parseColor("#071D1B"), AndroidColor.parseColor("#030C0C")),
-    AMBER("Amber", R.drawable.widget_bg_amber, AndroidColor.parseColor("#FFAB40"), AndroidColor.parseColor("#241707"), AndroidColor.parseColor("#0D0903")),
-    ROSE("Rose", R.drawable.widget_bg_rose, AndroidColor.parseColor("#FF5C8A"), AndroidColor.parseColor("#240B1A"), AndroidColor.parseColor("#0B0409")),
-    OBSIDIAN("AMOLED", R.drawable.widget_bg_obsidian, AndroidColor.parseColor("#E2E8F0"), AndroidColor.parseColor("#0B0E17"), AndroidColor.parseColor("#030408"))
+    EXPRESSIVE_SYNC("Match Theme", R.drawable.widget_bg_cyan, AndroidColor.parseColor("#80D8FF"), AndroidColor.parseColor("#0D1526"), AndroidColor.parseColor("#040812")),
+    CYAN("Aurora", R.drawable.widget_bg_cyan, AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812")),
+    VIOLET("Lavender", R.drawable.widget_bg_violet, AndroidColor.parseColor("#C4B5FD"), AndroidColor.parseColor("#18102E"), AndroidColor.parseColor("#070512")),
+    MINT("Sage Mint", R.drawable.widget_bg_mint, AndroidColor.parseColor("#6EE7B7"), AndroidColor.parseColor("#071D1A"), AndroidColor.parseColor("#030B0A")),
+    AMBER("Warm Coral", R.drawable.widget_bg_amber, AndroidColor.parseColor("#FCD34D"), AndroidColor.parseColor("#24140D"), AndroidColor.parseColor("#0D0706")),
+    ROSE("Berry Rose", R.drawable.widget_bg_rose, AndroidColor.parseColor("#FDA4AF"), AndroidColor.parseColor("#240C18"), AndroidColor.parseColor("#0B0409")),
+    OBSIDIAN("AMOLED", R.drawable.widget_bg_obsidian, AndroidColor.parseColor("#E2E8F0"), AndroidColor.parseColor("#0B0E17"), AndroidColor.parseColor("#020307"))
 }
 
 enum class WidgetAppGroup(val label: String) { GOOGLE("Google Apps"), SAMSUNG("Samsung Apps") }
@@ -34,14 +44,35 @@ data class CustomWidgetConfig(
     val subtitle: String,
     val theme: WidgetTheme,
     val selectedIds: List<String>,
+    val style: WidgetStyle = WidgetStyle.PILL_HUB,
     val customShortcuts: List<Pair<String, String>> = emptyList(),
     val customAccentHex: Int? = null,
     val customBgStartHex: Int? = null,
     val customBgEndHex: Int? = null
 ) {
-    fun effectiveAccent(): Int = customAccentHex ?: theme.accentHex
-    fun effectiveBgStart(): Int = customBgStartHex ?: theme.bgStartHex
-    fun effectiveBgEnd(): Int = customBgEndHex ?: theme.bgEndHex
+    fun effectiveAccent(context: Context? = null): Int {
+        customAccentHex?.let { return it }
+        if (theme == WidgetTheme.EXPRESSIVE_SYNC && context != null) {
+            return WidgetCatalog.resolveSyncedPalette(context).first
+        }
+        return theme.accentHex
+    }
+
+    fun effectiveBgStart(context: Context? = null): Int {
+        customBgStartHex?.let { return it }
+        if (theme == WidgetTheme.EXPRESSIVE_SYNC && context != null) {
+            return WidgetCatalog.resolveSyncedPalette(context).second
+        }
+        return theme.bgStartHex
+    }
+
+    fun effectiveBgEnd(context: Context? = null): Int {
+        customBgEndHex?.let { return it }
+        if (theme == WidgetTheme.EXPRESSIVE_SYNC && context != null) {
+            return WidgetCatalog.resolveSyncedPalette(context).third
+        }
+        return theme.bgEndHex
+    }
 
     fun resolvedShortcuts(): List<Pair<String, String>> {
         if (customShortcuts.isNotEmpty()) return customShortcuts.take(4)
@@ -74,6 +105,7 @@ object WidgetCatalog {
     private const val KEY_TITLE = "widget_title"
     private const val KEY_SUBTITLE = "widget_subtitle"
     private const val KEY_THEME = "widget_theme"
+    private const val KEY_STYLE = "widget_style"
     private const val KEY_SLOTS = "widget_slots"
     private const val KEY_CUSTOM_SHORTCUTS = "widget_custom_shortcuts_json"
     private const val KEY_CUSTOM_ACCENT = "widget_custom_accent"
@@ -82,12 +114,41 @@ object WidgetCatalog {
 
     private val DEFAULT_SLOTS = listOf("g_photos", "s_gallery", "s_clock", "g_youtube")
 
+    /** Resolves (accent, bgStart, bgEnd) matching the user's active ExpressivePalette (incl. Android 12+ wallpaper colors). */
+    fun resolveSyncedPalette(context: Context): Triple<Int, Int, Int> {
+        val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("expressive_palette", ExpressivePalette.DYNAMIC.name)
+        val pal = runCatching { ExpressivePalette.valueOf(raw ?: "") }.getOrDefault(ExpressivePalette.DYNAMIC)
+        return when (pal) {
+            ExpressivePalette.DYNAMIC -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        val accent = context.getColor(android.R.color.system_accent1_200)
+                        val bgStart = context.getColor(android.R.color.system_neutral1_900)
+                        val bgEnd = context.getColor(android.R.color.system_neutral1_1000)
+                        Triple(accent, bgStart, bgEnd)
+                    }.getOrElse {
+                        Triple(AndroidColor.parseColor("#80D8FF"), AndroidColor.parseColor("#0D1526"), AndroidColor.parseColor("#040812"))
+                    }
+                } else {
+                    Triple(AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812"))
+                }
+            }
+            ExpressivePalette.AURORA -> Triple(AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812"))
+            ExpressivePalette.LAVENDER -> Triple(AndroidColor.parseColor("#C4B5FD"), AndroidColor.parseColor("#18102E"), AndroidColor.parseColor("#070512"))
+            ExpressivePalette.EMERALD -> Triple(AndroidColor.parseColor("#6EE7B7"), AndroidColor.parseColor("#071D1A"), AndroidColor.parseColor("#030B0A"))
+            ExpressivePalette.SUNSET -> Triple(AndroidColor.parseColor("#FCD34D"), AndroidColor.parseColor("#24140D"), AndroidColor.parseColor("#0D0706"))
+        }
+    }
+
     fun load(context: Context): CustomWidgetConfig {
         val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, "Galaxy Agent")?.takeIf { it.isNotBlank() } ?: "Galaxy Agent"
         val subtitle = prefs.getString(KEY_SUBTITLE, "Google & Samsung Quick Hub") ?: "Google & Samsung Quick Hub"
-        val themeName = prefs.getString(KEY_THEME, WidgetTheme.CYAN.name)
-        val theme = runCatching { WidgetTheme.valueOf(themeName ?: "") }.getOrDefault(WidgetTheme.CYAN)
+        val themeName = prefs.getString(KEY_THEME, WidgetTheme.EXPRESSIVE_SYNC.name)
+        val theme = runCatching { WidgetTheme.valueOf(themeName ?: "") }.getOrDefault(WidgetTheme.EXPRESSIVE_SYNC)
+        val styleName = prefs.getString(KEY_STYLE, WidgetStyle.PILL_HUB.name)
+        val style = runCatching { WidgetStyle.valueOf(styleName ?: "") }.getOrDefault(WidgetStyle.PILL_HUB)
         val rawSlots = prefs.getString(KEY_SLOTS, DEFAULT_SLOTS.joinToString(",")) ?: ""
         val parsed = rawSlots.split(',')
             .map { it.trim() }
@@ -117,6 +178,7 @@ object WidgetCatalog {
             subtitle = subtitle,
             theme = theme,
             selectedIds = parsed.ifEmpty { DEFAULT_SLOTS },
+            style = style,
             customShortcuts = customList,
             customAccentHex = accent,
             customBgStartHex = bgStart,
@@ -134,6 +196,7 @@ object WidgetCatalog {
             .putString(KEY_TITLE, config.title.trim().ifBlank { "Galaxy Agent" })
             .putString(KEY_SUBTITLE, config.subtitle.trim())
             .putString(KEY_THEME, config.theme.name)
+            .putString(KEY_STYLE, config.style.name)
             .putString(KEY_SLOTS, config.selectedIds.take(4).joinToString(","))
             .putString(KEY_CUSTOM_SHORTCUTS, arr.toString())
         if (config.customAccentHex != null) edit.putInt(KEY_CUSTOM_ACCENT, config.customAccentHex) else edit.remove(KEY_CUSTOM_ACCENT)
@@ -150,8 +213,10 @@ object WidgetCatalog {
             val obj = JSONObject(raw.substring(start, end + 1))
             val title = obj.optString("title", "Galaxy Hub").trim().ifBlank { "Galaxy Hub" }
             val subtitle = obj.optString("subtitle", "AI Custom Widget").trim()
-            val themeName = obj.optString("theme", "CYAN").trim().uppercase()
-            val theme = runCatching { WidgetTheme.valueOf(themeName) }.getOrDefault(WidgetTheme.CYAN)
+            val themeName = obj.optString("theme", "EXPRESSIVE_SYNC").trim().uppercase()
+            val theme = runCatching { WidgetTheme.valueOf(themeName) }.getOrDefault(WidgetTheme.EXPRESSIVE_SYNC)
+            val styleName = obj.optString("style", "PILL_HUB").trim().uppercase()
+            val style = runCatching { WidgetStyle.valueOf(styleName) }.getOrDefault(WidgetStyle.PILL_HUB)
             val accent = parseHexColor(obj.optString("accent_hex", ""))
             val bgStart = parseHexColor(obj.optString("bg_start", ""))
             val bgEnd = parseHexColor(obj.optString("bg_end", ""))
@@ -162,14 +227,15 @@ object WidgetCatalog {
                     val s = arr.optJSONObject(i) ?: continue
                     val l = s.optString("label", "").trim()
                     val q = s.optString("query", l).trim()
-                    if (l.isNotEmpty() && q.isNotEmpty()) shortcuts.add(l.take(14) to q)
+                    if (l.isNotEmpty() && q.isNotEmpty()) shortcuts.add(l.take(12) to q)
                 }
             }
             CustomWidgetConfig(
-                title = title.take(28),
-                subtitle = subtitle.take(42),
+                title = title.take(24),
+                subtitle = subtitle.take(36),
                 theme = theme,
                 selectedIds = listOf("g_photos", "s_gallery", "s_clock", "g_youtube"),
+                style = style,
                 customShortcuts = shortcuts.take(4),
                 customAccentHex = accent,
                 customBgStartHex = bgStart,

@@ -41,6 +41,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -110,6 +111,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -296,6 +298,7 @@ class MainActivity : ComponentActivity() {
         var widgetTitle by remember { mutableStateOf(initialWidget.title) }
         var widgetSubtitle by remember { mutableStateOf(initialWidget.subtitle) }
         var widgetTheme by remember { mutableStateOf(initialWidget.theme) }
+        var widgetStyle by remember { mutableStateOf(initialWidget.style) }
         var widgetSlots by remember { mutableStateOf(initialWidget.selectedIds) }
         var widgetCustomShortcuts by remember { mutableStateOf(initialWidget.customShortcuts) }
         var widgetCustomAccent by remember { mutableStateOf(initialWidget.customAccentHex) }
@@ -572,6 +575,7 @@ class MainActivity : ComponentActivity() {
                 widgetTitle = latest.title
                 widgetSubtitle = latest.subtitle
                 widgetTheme = latest.theme
+                widgetStyle = latest.style
                 widgetSlots = latest.selectedIds
                 widgetCustomShortcuts = latest.customShortcuts
                 widgetCustomAccent = latest.customAccentHex
@@ -655,7 +659,7 @@ class MainActivity : ComponentActivity() {
             ) { innerPadding ->
                 HorizontalPager(
                     state = pagerState,
-                    beyondViewportPageCount = 2,
+                    beyondViewportPageCount = 1,
                     userScrollEnabled = true,
                     key = { tabs[it].ordinal },
                     modifier = Modifier.fillMaxSize()
@@ -693,10 +697,10 @@ class MainActivity : ComponentActivity() {
                                         .clip(CircleShape)
                                         .background(
                                             Brush.linearGradient(
-                                                listOf(orbColor.copy(alpha = 0.85f), Color(0xCC0A1020), FrostedTokens.VioletAccent.copy(alpha = 0.45f))
+                                                listOf(orbColor.copy(alpha = 0.85f), Color(0xCC0A1020), expressiveColors.secondary.copy(alpha = 0.50f))
                                             )
                                         )
-                                        .border(1.dp, Brush.verticalGradient(listOf(Color(0xC0FFFFFF), orbColor.copy(alpha = 0.4f))), CircleShape),
+                                        .border(1.dp, Brush.verticalGradient(listOf(Color(0xC0FFFFFF), orbColor.copy(alpha = 0.45f))), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text("✦", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -796,8 +800,8 @@ class MainActivity : ComponentActivity() {
                                     Button(
                                         modifier = Modifier.weight(1f).height(48.dp),
                                         enabled = !busState.isRunning,
-                                        shape = RoundedCornerShape(18.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black, disabledContainerColor = Color(0x3300E5FF)),
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(containerColor = expressiveColors.primary, contentColor = Color.Black, disabledContainerColor = expressiveColors.primary.copy(alpha = 0.25f)),
                                         onClick = { executeCommand(commandInput) }
                                     ) {
                                         if (busState.isRunning) {
@@ -1073,106 +1077,71 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         } else if (tab == AppTab.WIDGETS) {
-                            // ===== CUSTOM WIDGET DESIGNER SECTION =====
+                            // ===== PIXEL-STYLE CUSTOM WIDGET MAKER =====
                             val currentWidgetConfig = CustomWidgetConfig(
                                 title = widgetTitle,
                                 subtitle = widgetSubtitle,
                                 theme = widgetTheme,
                                 selectedIds = widgetSlots,
+                                style = widgetStyle,
                                 customShortcuts = widgetCustomShortcuts,
                                 customAccentHex = widgetCustomAccent,
                                 customBgStartHex = widgetCustomBgStart,
                                 customBgEndHex = widgetCustomBgEnd
                             )
-                            val themeAccent = Color(currentWidgetConfig.effectiveAccent())
-                            val widgetBgStart = Color(currentWidgetConfig.effectiveBgStart())
-                            val widgetBgEnd = Color(currentWidgetConfig.effectiveBgEnd())
+                            val themeAccent = Color(currentWidgetConfig.effectiveAccent(context))
+                            val widgetBgStart = Color(currentWidgetConfig.effectiveBgStart(context))
+                            val widgetBgEnd = Color(currentWidgetConfig.effectiveBgEnd(context))
                             val previewShortcuts = currentWidgetConfig.resolvedShortcuts()
 
-                            // AI Widget Designer Card
-                            FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 0) {
-                                Text("Ask AI to Design Widget", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Describe any style, gradient, or Google/Samsung/Android apps — AI builds & applies it instantly.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
-                                OutlinedTextField(
-                                    value = widgetAiPrompt,
-                                    onValueChange = { widgetAiPrompt = it },
-                                    label = { Text("Describe your widget") },
-                                    placeholder = { Text("e.g. neon purple study hub with Reminder, YouTube, Clock, Maps") },
-                                    maxLines = 3,
-                                    enabled = !isDesigningWidget,
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Button(
-                                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                                    enabled = !isDesigningWidget && widgetAiPrompt.isNotBlank(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.VioletAccent, contentColor = Color.White),
-                                    onClick = {
-                                        val promptText = widgetAiPrompt.trim()
-                                        saveSettings(false)
-                                        isDesigningWidget = true
-                                        scope.launch {
-                                            try {
-                                                val res = llmClient.designWidget(promptText, llmMode)
-                                                if (!res.success) {
-                                                    val msg = res.error ?: "AI widget design failed"
-                                                    appendLog("Error: $msg")
-                                                    Toast.makeText(context, msg.take(80), Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    val parsed = WidgetCatalog.parseAiWidgetJson(res.content)
-                                                    if (parsed == null) {
-                                                        appendLog("Error: Could not parse AI widget JSON")
-                                                        Toast.makeText(context, "AI returned invalid widget spec", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        widgetTitle = parsed.title
-                                                        widgetSubtitle = parsed.subtitle
-                                                        widgetTheme = parsed.theme
-                                                        widgetSlots = parsed.selectedIds
-                                                        widgetCustomShortcuts = parsed.customShortcuts
-                                                        widgetCustomAccent = parsed.customAccentHex
-                                                        widgetCustomBgStart = parsed.customBgStartHex
-                                                        widgetCustomBgEnd = parsed.customBgEndHex
-                                                        WidgetCatalog.save(context, parsed)
-                                                        GalaxyWidgetProvider.updateAllWidgets(context)
-                                                        appendLog("Success: AI designed widget '${parsed.title}' (${parsed.resolvedShortcuts().size} apps)")
-                                                        Toast.makeText(context, "Widget '${parsed.title}' applied!", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            } finally {
-                                                isDesigningWidget = false
-                                            }
-                                        }
+                            // Live Widget Preview Card (shows exact selected layout!)
+                            FrostedSurfaceCard(accentColor = themeAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Widget Studio", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("${widgetStyle.displayName} • ${widgetStyle.shortHint}", color = FrostedTokens.TextMuted, fontSize = 11.sp)
                                     }
-                                ) {
-                                    if (isDesigningWidget) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Designing...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    } else {
-                                        Text("Design with AI", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    FrostedStatusChip(
+                                        if (widgetTheme == WidgetTheme.EXPRESSIVE_SYNC && widgetCustomAccent == null) "Synced" else widgetTheme.displayName,
+                                        themeAccent
+                                    )
+                                }
+
+                                // Style Picker Row (4 distinct Pixel-inspired layouts!)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WidgetStyle.values().forEach { st ->
+                                        FilterChip(
+                                            selected = widgetStyle == st,
+                                            onClick = {
+                                                widgetStyle = st
+                                                val updated = currentWidgetConfig.copy(style = st)
+                                                WidgetCatalog.save(context, updated)
+                                                GalaxyWidgetProvider.updateAllWidgets(context)
+                                            },
+                                            label = { Text(st.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = themeAccent.copy(alpha = 0.28f),
+                                                selectedLabelColor = themeAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
                                     }
                                 }
-                            }
 
-                            FrostedSurfaceCard(accentColor = themeAccent, lightweight = lightweightGlass, revealIndex = 1) {
-                                Text("Live Widget Preview", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Integrated with Google Apps & Samsung Apps. Finder uses com.samsung.android.app.galaxyfinder.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                val previewCorner = if (widgetStyle == WidgetStyle.COMPACT_DOCK) 42.dp else 28.dp
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(28.dp))
+                                        .clip(RoundedCornerShape(previewCorner))
                                         .background(Brush.linearGradient(listOf(widgetBgStart, widgetBgEnd)))
                                         .border(
                                             1.2.dp,
                                             Brush.verticalGradient(
                                                 listOf(Color(0x99FFFFFF), themeAccent.copy(alpha = 0.72f), themeAccent.copy(alpha = 0.22f))
                                             ),
-                                            RoundedCornerShape(28.dp)
+                                            RoundedCornerShape(previewCorner)
                                         )
                                 ) {
-                                    // Ambient glow orbs & frosted top sheen matching the home-screen widget renderer.
                                     Canvas(modifier = Modifier.matchParentSize()) {
                                         drawCircle(
                                             brush = Brush.radialGradient(
@@ -1200,104 +1169,245 @@ class MainActivity : ComponentActivity() {
                                             )
                                         )
                                     }
-                                    Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(widgetTitle.ifBlank { "Galaxy Agent" }, color = themeAccent, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(widgetSubtitle.ifBlank { "Google & Samsung Quick Hub" }, color = Color(0xFFD0DCF0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Surface(
-                                                    color = Color(0x30FFFFFF),
-                                                    shape = RoundedCornerShape(50),
-                                                    modifier = Modifier.border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(50))
-                                                ) {
-                                                    Text("Mic", color = FrostedTokens.MintAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
+
+                                    when (widgetStyle) {
+                                        WidgetStyle.PILL_HUB -> {
+                                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(widgetTitle.ifBlank { "Galaxy Agent" }, color = themeAccent, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text(widgetSubtitle.ifBlank { "Expressive Quick Hub" }, color = Color(0xFFD0DCF0), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Surface(color = Color(0x30FFFFFF), shape = RoundedCornerShape(50)) {
+                                                            Text("Mic", color = expressiveColors.tertiary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                        }
+                                                        Surface(color = themeAccent.copy(alpha = 0.24f), shape = RoundedCornerShape(50)) {
+                                                            Text("Live", color = themeAccent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                        }
+                                                    }
                                                 }
-                                                Surface(
-                                                    color = themeAccent.copy(alpha = 0.24f),
-                                                    shape = RoundedCornerShape(50),
-                                                    modifier = Modifier.border(0.8.dp, themeAccent.copy(alpha = 0.72f), RoundedCornerShape(50))
-                                                ) {
-                                                    Text("Live", color = themeAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                    for (i in 0 until 4) {
+                                                        val s = previewShortcuts.getOrNull(i)
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .background(Brush.verticalGradient(listOf(Color(0x30FFFFFF), Color(0x16FFFFFF))))
+                                                                .border(0.8.dp, Color(0x46FFFFFF), RoundedCornerShape(16.dp))
+                                                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            AppIconBadge(appLauncher, s?.first ?: "—", s?.second ?: "", themeAccent, 28)
+                                                            Text(s?.first ?: "—", color = FrostedTokens.TextHigh, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            for (i in 0 until 4) {
-                                                val s = previewShortcuts.getOrNull(i)
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(16.dp))
-                                                        .background(
-                                                            Brush.verticalGradient(listOf(Color(0x32FFFFFF), Color(0x16FFFFFF)))
-                                                        )
-                                                        .border(0.9.dp, Color(0x46FFFFFF), RoundedCornerShape(16.dp)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        s?.first ?: "—",
-                                                        color = FrostedTokens.TextHigh,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp)
-                                                    )
+                                        WidgetStyle.BENTO_GRID -> {
+                                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(widgetTitle.ifBlank { "Galaxy Agent" }, color = themeAccent, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        Surface(color = Color(0x30FFFFFF), shape = RoundedCornerShape(50)) {
+                                                            Text("Mic", color = expressiveColors.tertiary, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                                        }
+                                                        Surface(color = themeAccent.copy(alpha = 0.24f), shape = RoundedCornerShape(50)) {
+                                                            Text("Live", color = themeAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                                        }
+                                                    }
+                                                }
+                                                for (rowIdx in 0..1) {
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                        for (colIdx in 0..1) {
+                                                            val s = previewShortcuts.getOrNull(rowIdx * 2 + colIdx)
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .clip(RoundedCornerShape(18.dp))
+                                                                    .background(Brush.verticalGradient(listOf(Color(0x30FFFFFF), Color(0x16FFFFFF))))
+                                                                    .border(0.8.dp, Color(0x46FFFFFF), RoundedCornerShape(18.dp))
+                                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                AppIconBadge(appLauncher, s?.first ?: "—", s?.second ?: "", themeAccent, 26)
+                                                                Text(s?.first ?: "—", color = FrostedTokens.TextHigh, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        WidgetStyle.AT_A_GLANCE -> {
+                                            val todayStr = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date()) }
+                                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Column {
+                                                    Text(todayStr, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                                    Text(widgetSubtitle.ifBlank { "Galaxy Agent ready" }, color = Color(0xFFD0DCF0), fontSize = 11.sp)
+                                                }
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(50))
+                                                            .background(Color(0x2EFFFFFF))
+                                                            .border(0.9.dp, Color(0x4DFFFFFF), RoundedCornerShape(50))
+                                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text("Ask Galaxy...", color = Color(0xFFE2ECFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                        Text("LIVE", color = themeAccent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                                    }
+                                                    for (i in 0 until 4) {
+                                                        val s = previewShortcuts.getOrNull(i)
+                                                        AppIconBadge(appLauncher, s?.first ?: "—", s?.second ?: "", themeAccent, 28)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        WidgetStyle.COMPACT_DOCK -> {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                for (i in 0 until 4) {
+                                                    val s = previewShortcuts.getOrNull(i)
+                                                    AppIconBadge(appLauncher, s?.first ?: "—", s?.second ?: "", themeAccent, 34)
+                                                }
+                                                Spacer(Modifier.weight(1f))
+                                                Surface(color = Color(0x30FFFFFF), shape = RoundedCornerShape(50)) {
+                                                    Text("Mic", color = expressiveColors.tertiary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp))
+                                                }
+                                                Surface(color = themeAccent.copy(alpha = 0.28f), shape = RoundedCornerShape(50)) {
+                                                    Text("Live", color = themeAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp))
                                                 }
                                             }
                                         }
                                     }
                                 }
+
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(50),
                                         colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black),
                                         onClick = {
                                             WidgetCatalog.save(context, currentWidgetConfig)
                                             GalaxyWidgetProvider.updateAllWidgets(context)
-                                            Toast.makeText(context, "Widget style applied!", Toast.LENGTH_SHORT).show()
-                                            appendLog("Updated custom widget (${widgetTheme.displayName}, ${previewShortcuts.size} shortcuts)")
+                                            Toast.makeText(context, "${widgetStyle.displayName} saved & updated!", Toast.LENGTH_SHORT).show()
+                                            appendLog("Saved widget (${widgetStyle.displayName}, ${widgetTheme.displayName}, ${previewShortcuts.size} apps)")
                                         }
                                     ) { Text("Apply Style", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                                    FrostedButton("Pin Widget", Modifier.weight(1f)) {
+                                    FrostedButton("Pin to Home", Modifier.weight(1f)) {
                                         WidgetCatalog.save(context, currentWidgetConfig)
                                         GalaxyWidgetProvider.updateAllWidgets(context)
                                         val pinned = GalaxyWidgetProvider.pinToHomeScreen(context)
                                         Toast.makeText(
                                             context,
-                                            if (pinned) "Confirm on your Home screen" else "Add Galaxy Agent widget from Home screen widgets",
-                                            Toast.LENGTH_SHORT
+                                            if (pinned) "Confirm on your Home screen" else "Long-press Home → Widgets → Galaxy Agent",
+                                            Toast.LENGTH_LONG
                                         ).show()
                                     }
                                 }
                             }
 
+                            // AI Widget Designer Card
+                            FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 1) {
+                                Text("Ask AI to Design Widget", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Describe any vibe, layout, or Google/Samsung/Android apps — AI chooses colors, style & shortcuts.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                OutlinedTextField(
+                                    value = widgetAiPrompt,
+                                    onValueChange = { widgetAiPrompt = it },
+                                    label = { Text("Describe your widget") },
+                                    placeholder = { Text("e.g. bento lavender study hub with Reminder, YouTube, Clock, Maps") },
+                                    maxLines = 3,
+                                    enabled = !isDesigningWidget,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                                    enabled = !isDesigningWidget && widgetAiPrompt.isNotBlank(),
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.buttonColors(containerColor = expressiveColors.secondary, contentColor = Color.White),
+                                    onClick = {
+                                        val promptText = widgetAiPrompt.trim()
+                                        saveSettings(false)
+                                        isDesigningWidget = true
+                                        scope.launch {
+                                            try {
+                                                val res = llmClient.designWidget(promptText, llmMode)
+                                                if (!res.success) {
+                                                    val msg = res.error ?: "AI widget design failed"
+                                                    appendLog("Error: $msg")
+                                                    Toast.makeText(context, msg.take(80), Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    val parsed = WidgetCatalog.parseAiWidgetJson(res.content)
+                                                    if (parsed == null) {
+                                                        appendLog("Error: Could not parse AI widget JSON")
+                                                        Toast.makeText(context, "AI returned invalid widget spec", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        widgetTitle = parsed.title
+                                                        widgetSubtitle = parsed.subtitle
+                                                        widgetTheme = parsed.theme
+                                                        widgetStyle = parsed.style
+                                                        widgetSlots = parsed.selectedIds
+                                                        widgetCustomShortcuts = parsed.customShortcuts
+                                                        widgetCustomAccent = parsed.customAccentHex
+                                                        widgetCustomBgStart = parsed.customBgStartHex
+                                                        widgetCustomBgEnd = parsed.customBgEndHex
+                                                        WidgetCatalog.save(context, parsed)
+                                                        GalaxyWidgetProvider.updateAllWidgets(context)
+                                                        appendLog("Success: AI designed '${parsed.title}' (${parsed.style.displayName})")
+                                                        Toast.makeText(context, "Widget '${parsed.title}' applied!", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            } finally {
+                                                isDesigningWidget = false
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    if (isDesigningWidget) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Designing...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    } else {
+                                        Text("Design with AI", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
                             FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 2) {
-                                Text("Customize Design", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Theme & Labels", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 OutlinedTextField(
                                     value = widgetTitle,
                                     onValueChange = { widgetTitle = it },
                                     label = { Text("Widget Title") },
                                     singleLine = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 OutlinedTextField(
                                     value = widgetSubtitle,
                                     onValueChange = { widgetSubtitle = it },
-                                    label = { Text("Widget Subtitle") },
+                                    label = { Text("Widget Subtitle / Greeting") },
                                     singleLine = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     WidgetTheme.values().forEach { th ->
-                                        val c = Color(th.accentHex)
+                                        val c = if (th == WidgetTheme.EXPRESSIVE_SYNC) expressiveColors.primary else Color(th.accentHex)
                                         FilterChip(
                                             selected = widgetTheme == th && widgetCustomAccent == null,
                                             onClick = {
@@ -1305,10 +1415,18 @@ class MainActivity : ComponentActivity() {
                                                 widgetCustomAccent = null
                                                 widgetCustomBgStart = null
                                                 widgetCustomBgEnd = null
+                                                val updated = currentWidgetConfig.copy(
+                                                    theme = th,
+                                                    customAccentHex = null,
+                                                    customBgStartHex = null,
+                                                    customBgEndHex = null
+                                                )
+                                                WidgetCatalog.save(context, updated)
+                                                GalaxyWidgetProvider.updateAllWidgets(context)
                                             },
                                             label = { Text(th.displayName, fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = c.copy(alpha = 0.25f),
+                                                selectedContainerColor = c.copy(alpha = 0.28f),
                                                 selectedLabelColor = c,
                                                 labelColor = FrostedTokens.TextMuted
                                             )
@@ -1317,7 +1435,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 3) {
                                 Text(
                                     if (widgetCustomShortcuts.isNotEmpty()) "App Shortcuts (AI custom ${widgetCustomShortcuts.size}/4 — tap preset to override)"
                                     else "App Shortcuts (${widgetSlots.size}/4 selected)",
@@ -1493,6 +1611,7 @@ class MainActivity : ComponentActivity() {
                                             onClick = {
                                                 expressivePalette = pal
                                                 saveSettings(false)
+                                                GalaxyWidgetProvider.updateAllWidgets(context)
                                                 appendLog("Theme set to ${pal.displayName}")
                                             },
                                             label = { Text(pal.displayName, fontSize = 11.sp) },
@@ -1770,7 +1889,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.weight(1f),
                                         enabled = !checkingUpdate && !downloadingUpdate,
                                         shape = RoundedCornerShape(16.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent.copy(alpha = 0.22f), contentColor = FrostedTokens.CyanAccent),
+                                        colors = ButtonDefaults.buttonColors(containerColor = expressiveColors.primary.copy(alpha = 0.24f), contentColor = expressiveColors.primary),
                                         onClick = { checkForUpdates(false) }
                                     ) { Text(if (checkingUpdate) "Checking..." else "Directly Check for Updates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                                     availableUpdate?.let { info ->
@@ -1821,7 +1940,14 @@ class MainActivity : ComponentActivity() {
         val density = LocalDensity.current
         var dragging by remember { mutableStateOf(false) }
         var dragPosPx by remember { mutableFloatStateOf(0f) }
+        var pendingTargetPage by remember { mutableStateOf<Int?>(null) }
         var lastHapticIndex by remember { mutableIntStateOf(pagerState.currentPage) }
+
+        LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
+            if (!pagerState.isScrollInProgress && pendingTargetPage == pagerState.currentPage) {
+                pendingTargetPage = null
+            }
+        }
 
         val capsuleLift by animateFloatAsState(
             targetValue = if (dragging) 1.06f else 1f,
@@ -1861,11 +1987,17 @@ class MainActivity : ComponentActivity() {
                 val totalTravelPx = itemWidthPx * (tabs.size - 1)
                 val livePage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                     .coerceIn(0f, (tabs.size - 1).toFloat())
-                val highlightedIndex = if (dragging) {
-                    ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
-                } else {
-                    pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+                val highlightedIndex = when {
+                    dragging -> ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
+                    pendingTargetPage != null -> pendingTargetPage!!.coerceIn(0, tabs.lastIndex)
+                    else -> pagerState.currentPage.coerceIn(0, tabs.lastIndex)
                 }
+                val settledTargetX = (pendingTargetPage?.toFloat() ?: livePage) * itemWidthPx
+                val smoothCapsuleX by animateFloatAsState(
+                    targetValue = settledTargetX,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
+                    label = "dockSmoothX"
+                )
                 val targetAccent = when (tabs[highlightedIndex]) {
                     AppTab.HOME -> palette.primary
                     AppTab.WIDGETS -> palette.tertiary
@@ -1878,6 +2010,7 @@ class MainActivity : ComponentActivity() {
                         .pointerInput(tabs.size, itemWidthPx) {
                             detectHorizontalDragGestures(
                                 onDragStart = { startOffset ->
+                                    pendingTargetPage = null
                                     dragging = true
                                     dragPosPx = (startOffset.x - itemWidthPx * 0.5f).coerceIn(0f, totalTravelPx)
                                     val idx = ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
@@ -1895,20 +2028,25 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onDragEnd = {
                                     val idx = ((dragPosPx + itemWidthPx * 0.5f) / itemWidthPx).toInt().coerceIn(0, tabs.lastIndex)
+                                    // Lock target immediately so capsule glides straight there and never snaps back!
+                                    pendingTargetPage = idx
                                     dragging = false
                                     onSelectTab(tabs[idx])
                                 },
-                                onDragCancel = { dragging = false }
+                                onDragCancel = {
+                                    dragging = false
+                                    pendingTargetPage = null
+                                }
                             )
                         }
                 ) {
-                    // GPU-translated luminous expressive capsule (zero layout pass per frame!)
+                    // GPU-translated luminous expressive capsule (zero layout pass & zero bounce-back!)
                     Box(
                         modifier = Modifier
                             .width(itemWidth)
                             .fillMaxHeight()
                             .graphicsLayer {
-                                translationX = if (dragging) dragPosPx.coerceIn(0f, totalTravelPx) else livePage * itemWidthPx
+                                translationX = if (dragging) dragPosPx.coerceIn(0f, totalTravelPx) else smoothCapsuleX
                                 scaleX = capsuleLift
                                 scaleY = capsuleLift
                             }
@@ -1938,6 +2076,7 @@ class MainActivity : ComponentActivity() {
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) {
+                                        pendingTargetPage = idx
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectTab(tab)
                                     },
@@ -1954,6 +2093,57 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun AppIconBadge(
+        appLauncher: AppLauncher,
+        label: String,
+        query: String,
+        accent: Color,
+        sizeDp: Int
+    ) {
+        val context = LocalContext.current
+        val iconBmp = remember(query) {
+            if (query.isBlank()) null
+            else runCatching {
+                val pkg = appLauncher.resolvePackageForWidget(query) ?: return@runCatching null
+                val d = context.packageManager.getApplicationIcon(pkg)
+                val px = 96
+                val bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(bmp)
+                d.setBounds(0, 0, px, px)
+                d.draw(c)
+                bmp.asImageBitmap()
+            }.getOrNull()
+        }
+        val shape = remember { RoundedCornerShape(30) }
+        if (iconBmp != null) {
+            Image(
+                bitmap = iconBmp,
+                contentDescription = label,
+                modifier = Modifier
+                    .size(sizeDp.dp)
+                    .clip(shape)
+                    .border(0.8.dp, Color(0x55FFFFFF), shape)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(sizeDp.dp)
+                    .clip(shape)
+                    .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.72f), accent.copy(alpha = 0.28f))))
+                    .border(0.8.dp, Color(0x4DFFFFFF), shape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label.trim().firstOrNull()?.uppercase() ?: "G",
+                    color = Color.White,
+                    fontSize = (sizeDp * 0.42f).sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -1991,7 +2181,7 @@ class MainActivity : ComponentActivity() {
             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 TextButton(onClick = onToggleVisible) {
-                    Text(if (visible) "Hide" else "Show", color = FrostedTokens.CyanAccent, fontSize = 11.sp)
+                    Text(if (visible) "Hide" else "Show", color = LocalExpressiveColors.current.primary, fontSize = 11.sp)
                 }
             },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

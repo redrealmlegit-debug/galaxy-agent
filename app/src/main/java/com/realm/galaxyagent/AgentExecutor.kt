@@ -1608,8 +1608,8 @@ class AgentExecutor(
     private fun parseDirectReminderCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
         val patterns = listOf(
-            Regex("""(?i)^(?:set|add|create)\s+(?:a\s+)?reminder\s+(?:to|for|about|:)?\s*(.+)$"""),
-            Regex("""(?i)^remind\s+me\s+(?:to|about)?\s*(.+)$""")
+            Regex("""(?i)^(?:please\s+|can\s+you\s+|i\s+)?(?:set|add|create)\s+(?:a\s+)?reminder(?:\s+(?:to|for|about)|:)?\s+(.+)$"""),
+            Regex("""(?i)^(?:please\s+|can\s+you\s+|i\s+)?remind\s+me(?:\s+(?:to|for|about))?\s+(.+)$""")
         )
         for (p in patterns) {
             p.matchEntire(cleaned)?.let { m ->
