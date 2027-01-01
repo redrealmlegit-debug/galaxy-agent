@@ -35,8 +35,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * Floating Liquid Glass overlay bubble, full-screen non-touchable box/arrow annotation layer,
- * "Hey Galaxy" wake word controller, and Gemini Live-style continuous screen assistance service.
+ * Floating translucent frosted-glass overlay pill, full-screen non-touchable box/arrow
+ * annotation layer, "Hey Galaxy" wake phrase controller, and continuous Live voice/vision assistant.
  */
 class OverlayService : Service() {
 
@@ -106,10 +106,12 @@ class OverlayService : Service() {
     private var liveLoopJob: Job? = null
     private var autoClearJob: Job? = null
     private var lastScreenHash: Int = 0
+    private val recentConversationTurns = mutableListOf<String>()
 
     private lateinit var llmClient: LlmClient
     private lateinit var executor: AgentExecutor
     private lateinit var wakeWordManager: WakeWordManager
+    private lateinit var voiceResponder: LiveVoiceResponder
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,13 +120,23 @@ class OverlayService : Service() {
         val prefs = getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
         llmClient = LlmClient(applicationContext, prefs)
         executor = AgentExecutor(applicationContext, AppLauncher(applicationContext), llmClient)
+        voiceResponder = LiveVoiceResponder(applicationContext) { speaking ->
+            if (speaking) {
+                wakeWordManager.pauseForSpeaking()
+            } else {
+                wakeWordManager.resumeAfterSpeaking()
+            }
+        }
         wakeWordManager = WakeWordManager(
             context = applicationContext,
             onStateChanged = { wakeState, msg ->
-                val active = wakeState == WakeState.LISTENING_WAKE || wakeState == WakeState.LISTENING_COMMAND
+                val active = wakeState == WakeState.LISTENING_WAKE ||
+                    wakeState == WakeState.LISTENING_COMMAND ||
+                    wakeState == WakeState.CONVERSATION ||
+                    wakeState == WakeState.PAUSED_TTS
                 AgentStateBus.update(
                     status = when (wakeState) {
-                        WakeState.LISTENING_COMMAND -> OverlayStatus.LIVE
+                        WakeState.LISTENING_COMMAND, WakeState.CONVERSATION -> OverlayStatus.LIVE
                         WakeState.ERROR -> OverlayStatus.ERROR
                         else -> null
                     },
@@ -136,25 +148,29 @@ class OverlayService : Service() {
                     setExpanded(true)
                 }
             },
-            onCommandCaptured = { command ->
-                Log.i(TAG, "Voice command captured: $command")
-                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Heard: \"$command\"")
-                serviceScope.launch {
-                    executor.runCommand(
-                        rawCommand = command,
-                        mode = llmClient.getSavedMode(),
-                        apiKey = llmClient.getSavedGeminiKey(),
-                        localEndpoint = llmClient.getSavedLocalEndpoint(),
-                        geminiModel = llmClient.getSavedGeminiModel(),
-                        useVision = llmClient.getSavedUseVision(),
-                        onLog = { Log.i(TAG, it) }
-                    )
+            onCommandCaptured = { spoken ->
+                Log.i(TAG, "Captured speech (live=${AgentStateBus.state.value.isLiveActive}): $spoken")
+                if (AgentStateBus.state.value.isLiveActive) {
+                    handleLiveVoiceUtterance(spoken)
+                } else {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Heard: \"$spoken\"")
+                    serviceScope.launch {
+                        executor.runCommand(
+                            rawCommand = spoken,
+                            mode = llmClient.getSavedMode(),
+                            apiKey = llmClient.getSavedGeminiKey(),
+                            localEndpoint = llmClient.getSavedLocalEndpoint(),
+                            geminiModel = llmClient.getSavedGeminiModel(),
+                            useVision = llmClient.getSavedUseVision(),
+                            onLog = { Log.i(TAG, it) }
+                        )
+                    }
                 }
             }
         )
 
         createNotificationChannel()
-        startForegroundCompat("Liquid glass assistant ready")
+        startForegroundCompat("Frosted glass assistant ready")
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         if (canDrawOverlays(this)) {
             attachAnnotationOverlay()
@@ -189,6 +205,7 @@ class OverlayService : Service() {
             ACTION_STOP_ALL -> {
                 AgentStateBus.requestStop()
                 AgentStateBus.clearAnnotations()
+                voiceResponder.stopSpeaking()
                 wakeWordManager.stop()
                 stopLiveLoop()
                 stopSelf()
@@ -207,14 +224,114 @@ class OverlayService : Service() {
     override fun onDestroy() {
         autoClearJob?.cancel()
         stopLiveLoop()
+        voiceResponder.shutdown()
         wakeWordManager.destroy()
         stateCollectorJob?.cancel()
         detachOverlay()
         detachAnnotationOverlay()
         AgentStateBus.clearAnnotations()
-        AgentStateBus.update(isOverlayActive = false, isLiveActive = false, isWakeActive = false, wakeStatus = "Wake word off")
+        AgentStateBus.update(isOverlayActive = false, isLiveActive = false, isWakeActive = false, wakeStatus = "Mic off")
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    /** Handles a spoken question/command inside continuous Live Assist, answering aloud via TTS. */
+    private fun handleLiveVoiceUtterance(spoken: String) {
+        val text = spoken.trim()
+        if (text.isEmpty()) return
+        recentConversationTurns.add("User: $text")
+        if (recentConversationTurns.size > 12) recentConversationTurns.removeAt(0)
+
+        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Thinking: \"$text\"")
+        setExpanded(true)
+
+        serviceScope.launch {
+            val svc = AgentAccessibilityService.instance
+            val screenText = if (svc != null) {
+                withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 5000) }
+            } else ""
+            val screenshot = if (svc != null && llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
+                withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
+            } else null
+
+            val res = llmClient.askLiveConversation(
+                spokenText = text,
+                goal = llmClient.getSavedLiveGoal(),
+                screenContext = screenText,
+                screenshotBase64 = screenshot,
+                recentTurns = recentConversationTurns
+            )
+
+            if (!res.success) {
+                val err = res.error ?: "Live reply error"
+                AgentStateBus.update(status = OverlayStatus.ERROR, message = err)
+                voiceResponder.speak("Sorry, I hit an error. $err")
+                return@launch
+            }
+
+            handleLiveConversationReply(res.content)
+        }
+    }
+
+    private fun handleLiveConversationReply(raw: String) {
+        val trimmed = raw.trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            try {
+                val obj = JSONObject(trimmed.substring(start, end + 1))
+                val reply = obj.optString("reply", obj.optString("tip", "")).trim()
+                val actionName = obj.optString("action", "").trim()
+                val kind = obj.optString("kind", "").trim().lowercase()
+
+                if (kind == "box" || kind == "arrow") {
+                    val annKind = if (kind == "arrow") AnnotationKind.ARROW else AnnotationKind.BOX
+                    AgentStateBus.setAnnotations(
+                        listOf(
+                            ScreenAnnotation(
+                                kind = annKind,
+                                x1 = obj.optDouble("x", 0.0).toFloat(),
+                                y1 = obj.optDouble("y", 0.0).toFloat(),
+                                x2 = obj.optDouble("x2", 0.0).toFloat(),
+                                y2 = obj.optDouble("y2", 0.0).toFloat(),
+                                label = reply,
+                                colorHex = if (annKind == AnnotationKind.ARROW) Color.parseColor("#FFAB40") else Color.parseColor("#00E5FF"),
+                                normalized = true
+                            )
+                        )
+                    )
+                }
+
+                if (reply.isNotBlank()) {
+                    recentConversationTurns.add("Assistant: $reply")
+                    AgentStateBus.update(status = OverlayStatus.LIVE, message = reply)
+                    updateNotification(reply)
+                    voiceResponder.speak(reply)
+                }
+
+                if (actionName.isNotBlank()) {
+                    val parsed = executor.parseActionJson(trimmed)
+                    if (parsed != null) {
+                        serviceScope.launch {
+                            val actRes = executor.executeSingleAction(parsed) { Log.i(TAG, it) }
+                            AgentStateBus.update(
+                                status = if (actRes.success) OverlayStatus.LIVE else OverlayStatus.WARNING,
+                                message = actRes.summary
+                            )
+                        }
+                    }
+                }
+                return
+            } catch (_: Exception) {
+                // Fall back to plain spoken text below.
+            }
+        }
+
+        val clean = trimmed.replace('\n', ' ').trim()
+        recentConversationTurns.add("Assistant: $clean")
+        AgentStateBus.update(status = OverlayStatus.LIVE, message = clean)
+        updateNotification(clean)
+        voiceResponder.speak(clean)
     }
 
     private fun observeStateBus() {
@@ -223,17 +340,17 @@ class OverlayService : Service() {
             AgentStateBus.state.collect { st ->
                 val accent = when (st.status) {
                     OverlayStatus.LIVE -> Color.parseColor("#00E5FF")
-                    OverlayStatus.RUNNING -> Color.parseColor("#7C4DFF")
+                    OverlayStatus.RUNNING -> Color.parseColor("#8B5CF6")
                     OverlayStatus.SUCCESS -> Color.parseColor("#00E676")
                     OverlayStatus.WARNING -> Color.parseColor("#FFD740")
                     OverlayStatus.ERROR -> Color.parseColor("#FF5252")
-                    OverlayStatus.IDLE -> if (st.isWakeActive) Color.parseColor("#40C4FF") else Color.parseColor("#80D8FF")
+                    OverlayStatus.IDLE -> if (st.isWakeActive) Color.parseColor("#64FFDA") else Color.parseColor("#80D8FF")
                 }
-                orbView?.background = liquidGlassDrawable(
-                    topColor = Color.parseColor("#D90D1626"),
+                orbView?.background = frostedDrawable(
+                    topColor = Color.parseColor("#D60F1728"),
                     bottomColor = Color.parseColor("#CC05080F"),
                     strokeColor = accent,
-                    strokeDp = 1.6f,
+                    strokeDp = 1.5f,
                     radiusPx = dp(22).toFloat()
                 )
                 orbView?.text = when {
@@ -242,12 +359,11 @@ class OverlayService : Service() {
                     st.isWakeActive -> "HEY"
                     else -> "GA"
                 }
-                statusView?.text = st.message.take(100)
+                statusView?.text = st.message.take(105)
                 statusView?.setTextColor(accent)
                 liveButton?.text = if (st.isLiveActive) "Stop Live" else "Live"
-                wakeButton?.text = if (st.isWakeActive) "Wake ON" else "Wake"
+                wakeButton?.text = if (st.isWakeActive) "Mic ON" else "Wake"
 
-                // Update full-screen box/arrow annotations layer.
                 annotationView?.setAnnotations(st.annotations)
                 if (st.annotations.isNotEmpty() && st.status != OverlayStatus.WARNING) {
                     autoClearJob?.cancel()
@@ -263,9 +379,17 @@ class OverlayService : Service() {
     private fun startLiveLoop() {
         if (liveLoopJob?.isActive == true) return
         lastScreenHash = 0
+        recentConversationTurns.clear()
         AgentStateBus.clearStop()
-        AgentStateBus.update(status = OverlayStatus.LIVE, message = "Live assist watching...", isLiveActive = true)
-        updateNotification("Live Assist active — reading screen")
+        AgentStateBus.update(status = OverlayStatus.LIVE, message = "Live listening continuously...", isLiveActive = true)
+        updateNotification("Live Assist active — mic listening & screen watching")
+
+        // Keep continuous mic listening enabled during Live Assist!
+        if (wakeWordManager.hasMicPermission()) {
+            wakeWordManager.startContinuousConversation()
+        } else {
+            AgentStateBus.update(status = OverlayStatus.WARNING, message = "Live active (grant Mic for continuous voice)")
+        }
 
         val history = mutableListOf<String>()
         var step = 0
@@ -274,88 +398,87 @@ class OverlayService : Service() {
                 val intervalMs = llmClient.getSavedLiveIntervalSec() * 1000L
                 val svc = AgentAccessibilityService.instance
                 if (svc == null) {
-                    AgentStateBus.update(status = OverlayStatus.WARNING, message = "Live paused: enable Accessibility")
                     delay(intervalMs)
                     continue
                 }
                 val activePkg = withContext(Dispatchers.IO) { svc.activePackageName() }
                 if (activePkg == packageName) {
-                    AgentStateBus.update(status = OverlayStatus.LIVE, message = "Live ready — switch to any app")
                     delay(intervalMs)
                     continue
                 }
 
-                val screenText = withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 4200) }
-                val hash = screenText.hashCode()
-                val mode = llmClient.getSavedMode()
-                val useVision = llmClient.getSavedUseVision() && mode == LlmMode.GEMINI
                 val autoAct = llmClient.getSavedLiveAutoAct()
                 val goal = llmClient.getSavedLiveGoal().trim()
-
-                if (hash == lastScreenHash && !autoAct) {
+                if (!autoAct || goal.isBlank()) {
+                    // In continuous voice mode, only send proactive watch tips when the screen changes noticeably.
+                    val screenText = withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 4200) }
+                    val hash = screenText.hashCode()
+                    if (hash == lastScreenHash) {
+                        delay(intervalMs)
+                        continue
+                    }
+                    lastScreenHash = hash
+                    val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
+                        withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
+                    } else null
+                    val res = llmClient.askLiveGuidance(goal, screenText, screenshot)
+                    if (res.success) {
+                        handleLiveGuidanceOutput(res.content)
+                    }
                     delay(intervalMs)
                     continue
                 }
-                lastScreenHash = hash
 
-                val screenshot = if (useVision) {
+                val screenText = withContext(Dispatchers.IO) { svc.readScreenNodes(maxChars = 6500) }
+                val screenshot = if (llmClient.getSavedUseVision() && llmClient.getSavedMode() == LlmMode.GEMINI) {
                     withContext(Dispatchers.IO) { svc.takeScreenshotBase64(maxWidth = 640, quality = 52) }
                 } else null
-
-                if (autoAct && goal.isNotBlank()) {
-                    step++
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Live Step $step: thinking...")
-                    val res = llmClient.askNextStep(
-                        goal = goal,
-                        stepNumber = step,
-                        maxSteps = 20,
-                        history = history,
-                        screenContext = screenText,
-                        screenshotBase64 = screenshot
-                    )
-                    if (res.success) {
-                        val action = executor.parseActionJson(res.content)
-                        if (action != null) {
-                            when (action.action.lowercase()) {
-                                "done" -> {
-                                    AgentStateBus.update(status = OverlayStatus.SUCCESS, message = action.text.ifBlank { "Live goal done!" })
-                                    stopLiveLoop()
-                                    break
-                                }
-                                "fail" -> {
-                                    AgentStateBus.update(status = OverlayStatus.ERROR, message = action.text.ifBlank { "Live goal failed" })
-                                    stopLiveLoop()
-                                    break
-                                }
-                                "ask_user", "ask" -> {
-                                    executor.executeSingleAction(action) { Log.i(TAG, it) }
-                                    stopLiveLoop()
-                                    break
-                                }
-                                else -> {
-                                    val actRes = executor.executeSingleAction(action) { Log.i(TAG, it) }
-                                    history.add("Step $step (${action.action} ${action.target}): ${actRes.summary}")
-                                    AgentStateBus.update(
-                                        status = if (actRes.success) OverlayStatus.LIVE else OverlayStatus.WARNING,
-                                        message = actRes.summary
-                                    )
-                                }
+                step++
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Live Step $step: thinking...")
+                val res = llmClient.askNextStep(
+                    goal = goal,
+                    stepNumber = step,
+                    maxSteps = 30,
+                    history = history,
+                    screenContext = screenText,
+                    screenshotBase64 = screenshot
+                )
+                if (res.success) {
+                    val batch = executor.parseActionsBatch(res.content)
+                    for (action in batch) {
+                        when (action.action.lowercase()) {
+                            "done" -> {
+                                val doneTxt = action.text.ifBlank { "Live goal done!" }
+                                AgentStateBus.update(status = OverlayStatus.SUCCESS, message = doneTxt)
+                                voiceResponder.speak(doneTxt)
+                                stopLiveLoop()
+                                return@launch
+                            }
+                            "fail" -> {
+                                val failTxt = action.text.ifBlank { "Live goal failed" }
+                                AgentStateBus.update(status = OverlayStatus.ERROR, message = failTxt)
+                                voiceResponder.speak(failTxt)
+                                stopLiveLoop()
+                                return@launch
+                            }
+                            "ask_user", "ask" -> {
+                                executor.executeSingleAction(action) { Log.i(TAG, it) }
+                                voiceResponder.speak(action.text.ifBlank { "Please check your screen." })
+                                stopLiveLoop()
+                                return@launch
+                            }
+                            else -> {
+                                val actRes = executor.executeSingleAction(action) { Log.i(TAG, it) }
+                                history.add("Step $step (${action.action} ${action.target}): ${actRes.summary}")
+                                AgentStateBus.update(
+                                    status = if (actRes.success) OverlayStatus.LIVE else OverlayStatus.WARNING,
+                                    message = actRes.summary
+                                )
                             }
                         }
-                    } else {
-                        AgentStateBus.update(status = OverlayStatus.ERROR, message = res.error ?: "Live AI error")
                     }
                 } else {
-                    val res = llmClient.askLiveGuidance(
-                        goal = goal,
-                        screenContext = screenText,
-                        screenshotBase64 = screenshot
-                    )
-                    if (res.success) {
-                        handleLiveGuidanceOutput(res.content)
-                    } else {
-                        AgentStateBus.update(status = OverlayStatus.ERROR, message = res.error ?: "Live error")
-                    }
+                    AgentStateBus.update(status = OverlayStatus.ERROR, message = res.error ?: "Live AI error")
                 }
                 delay(intervalMs)
             }
@@ -395,20 +518,23 @@ class OverlayService : Service() {
                 if (tip.isNotBlank()) {
                     AgentStateBus.update(status = OverlayStatus.LIVE, message = tip)
                     updateNotification(tip)
+                    voiceResponder.speak(tip)
                     return
                 }
             } catch (_: Exception) {
-                // Fall back to plain text below.
             }
         }
         val clean = trimmed.replace('\n', ' ')
         AgentStateBus.update(status = OverlayStatus.LIVE, message = clean)
         updateNotification(clean)
+        voiceResponder.speak(clean)
     }
 
     private fun stopLiveLoop() {
         liveLoopJob?.cancel()
         liveLoopJob = null
+        voiceResponder.stopSpeaking()
+        wakeWordManager.stop()
         AgentStateBus.update(isLiveActive = false)
         if (AgentStateBus.state.value.status == OverlayStatus.LIVE) {
             AgentStateBus.update(status = OverlayStatus.IDLE, message = "Live stopped")
@@ -419,7 +545,7 @@ class OverlayService : Service() {
     private fun setExpanded(value: Boolean) {
         expanded = value
         statusView?.visibility = if (expanded) View.VISIBLE else View.GONE
-        (overlayRoot?.getChildAt(1))?.visibility = if (expanded) View.VISIBLE else View.GONE
+        overlayRoot?.getChildAt(1)?.visibility = if (expanded) View.VISIBLE else View.GONE
     }
 
     private fun attachAnnotationOverlay() {
@@ -463,14 +589,12 @@ class OverlayService : Service() {
     private fun attachOverlay() {
         if (overlayRoot != null) return
         val wm = windowManager ?: return
-
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -485,9 +609,9 @@ class OverlayService : Service() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = liquidGlassDrawable(
-                topColor = Color.parseColor("#C8131B2E"),
-                bottomColor = Color.parseColor("#C804060B"),
+            background = frostedDrawable(
+                topColor = Color.parseColor("#C8141E30"),
+                bottomColor = Color.parseColor("#C805070D"),
                 strokeColor = Color.parseColor("#66FFFFFF"),
                 strokeDp = 1f,
                 radiusPx = dp(24).toFloat()
@@ -505,11 +629,11 @@ class OverlayService : Service() {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             gravity = Gravity.CENTER
-            background = liquidGlassDrawable(
-                topColor = Color.parseColor("#D90D1626"),
+            background = frostedDrawable(
+                topColor = Color.parseColor("#D60F1728"),
                 bottomColor = Color.parseColor("#CC05080F"),
                 strokeColor = Color.parseColor("#00E5FF"),
-                strokeDp = 1.6f,
+                strokeDp = 1.5f,
                 radiusPx = dp(22).toFloat()
             )
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -537,7 +661,7 @@ class OverlayService : Service() {
         val micBtn = chipButton("Mic", Color.parseColor("#00E5FF")) {
             wakeWordManager.triggerSingleCommandCapture()
         }
-        val wakeBtn = chipButton("Wake", Color.parseColor("#40C4FF")) {
+        val wakeBtn = chipButton("Wake", Color.parseColor("#64FFDA")) {
             if (AgentStateBus.state.value.isWakeActive) wakeWordManager.stop() else wakeWordManager.startWakeListening()
         }
         wakeButton = wakeBtn
@@ -554,7 +678,6 @@ class OverlayService : Service() {
             stopLiveLoop()
         }
         val closeBtn = chipButton("✕", Color.parseColor("#CFD8DC")) {
-            wakeWordManager.stop()
             stopLiveLoop()
             AgentStateBus.clearAnnotations()
             stopSelf()
@@ -628,7 +751,7 @@ class OverlayService : Service() {
             text = label
             setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            background = liquidGlassDrawable(
+            background = frostedDrawable(
                 topColor = Color.parseColor("#38FFFFFF"),
                 bottomColor = Color.parseColor("#18FFFFFF"),
                 strokeColor = Color.parseColor("#55FFFFFF"),
@@ -644,7 +767,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun liquidGlassDrawable(
+    private fun frostedDrawable(
         topColor: Int,
         bottomColor: Int,
         strokeColor: Int,
@@ -652,7 +775,7 @@ class OverlayService : Service() {
         radiusPx: Float
     ): GradientDrawable {
         return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
+            GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(topColor, bottomColor)
         ).apply {
             shape = GradientDrawable.RECTANGLE
@@ -670,10 +793,10 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "GalaxyAgent Live & Wake Assistant",
+                "GalaxyAgent Live Assistant",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Controls Liquid Glass overlay, Hey Galaxy wake word, and live screen assistance"
+                description = "Controls frosted-glass overlay, wake phrase, and continuous Live voice assistance"
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }

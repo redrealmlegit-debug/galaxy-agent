@@ -105,7 +105,7 @@ class AgentExecutor(
 ) {
     companion object {
         private const val TAG = "GalaxyAgentExec"
-        private const val MAX_STEPS = 12
+        private const val MAX_STEPS = 30
     }
 
     private val executionLock = Mutex()
@@ -248,8 +248,8 @@ class AgentExecutor(
                 }
 
                 onLog("Step $step LLM (${llmResult.latencyMs}ms): ${llmResult.content}")
-                val parsed = parseActionJson(llmResult.content)
-                if (parsed == null) {
+                val batch = parseActionsBatch(llmResult.content)
+                if (batch.isEmpty()) {
                     history.add("Step $step: Invalid JSON returned")
                     onLog("Step $step: malformed JSON action")
                     if (step == 1 && directWhatsApp != null) {
@@ -264,37 +264,55 @@ class AgentExecutor(
                     continue
                 }
 
-                val kind = parsed.action.trim().lowercase()
-                if (kind == "done") {
-                    val doneMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Completed \"$command\"" } }
-                    onLog("Done: $doneMsg")
-                    AgentStateBus.update(status = OverlayStatus.SUCCESS, message = doneMsg, isRunning = false)
-                    return ExecutionResult(true, doneMsg)
-                }
-                if (kind == "fail") {
-                    val failMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Agent could not complete task" } }
-                    onLog("Failed: $failMsg")
-                    AgentStateBus.update(status = OverlayStatus.ERROR, message = failMsg, isRunning = false)
-                    return ExecutionResult(false, failMsg)
-                }
-                if (kind == "ask_user" || kind == "ask") {
-                    val askRes = executeAction(parsed, onLog)
-                    AgentStateBus.update(status = OverlayStatus.WARNING, message = askRes.summary, isRunning = false)
-                    return askRes
-                }
+                var lastKind = ""
+                var lastDuration = 300L
+                for ((idx, parsed) in batch.withIndex()) {
+                    if (AgentStateBus.stopFlag.get()) {
+                        val stopped = ExecutionResult(false, "Stopped by user at step $step")
+                        onLog(stopped.summary)
+                        AgentStateBus.update(status = OverlayStatus.WARNING, message = stopped.summary, isRunning = false)
+                        return stopped
+                    }
+                    val kind = parsed.action.trim().lowercase()
+                    lastKind = kind
+                    lastDuration = parsed.durationMs
+                    if (kind == "done") {
+                        val doneMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Completed \"$command\"" } }
+                        onLog("Done: $doneMsg")
+                        AgentStateBus.update(status = OverlayStatus.SUCCESS, message = doneMsg, isRunning = false)
+                        return ExecutionResult(true, doneMsg)
+                    }
+                    if (kind == "fail") {
+                        val failMsg = parsed.text.ifBlank { parsed.reason.ifBlank { "Agent could not complete task" } }
+                        onLog("Failed: $failMsg")
+                        AgentStateBus.update(status = OverlayStatus.ERROR, message = failMsg, isRunning = false)
+                        return ExecutionResult(false, failMsg)
+                    }
+                    if (kind == "ask_user" || kind == "ask") {
+                        val askRes = executeAction(parsed, onLog)
+                        AgentStateBus.update(status = OverlayStatus.WARNING, message = askRes.summary, isRunning = false)
+                        return askRes
+                    }
 
-                AgentStateBus.update(
-                    status = OverlayStatus.RUNNING,
-                    message = "Step $step: ${kind}${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
-                )
-                val stepRes = executeAction(parsed, onLog)
-                history.add("Step $step ($kind ${parsed.target}): ${if (stepRes.success) "OK" else "FAIL"} - ${stepRes.summary}")
+                    val stepLabel = if (batch.size > 1) "Step $step.${idx + 1}: $kind" else "Step $step: $kind"
+                    AgentStateBus.update(
+                        status = OverlayStatus.RUNNING,
+                        message = "$stepLabel${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
+                    )
+                    val stepRes = executeAction(parsed, onLog)
+                    history.add("$stepLabel (${parsed.target} ${if (parsed.x > 0f) "@${parsed.x.toInt()},${parsed.y.toInt()}" else ""}): ${if (stepRes.success) "OK" else "FAIL"} - ${stepRes.summary}")
+
+                    if (idx < batch.lastIndex) {
+                        delay(if (kind == "long_press" || kind == "long_click") 450L else 280L)
+                    }
+                }
 
                 // Settle time between UI transitions.
-                val settleMs = when (kind) {
-                    "open_app", "launch_app", "open", "toggle_setting" -> 1200L
-                    "wait" -> parsed.durationMs.coerceIn(300L, 4000L)
-                    else -> 700L
+                val settleMs = when (lastKind) {
+                    "open_app", "launch_app", "open", "toggle_setting" -> 1250L
+                    "share", "open_more_menu", "more_menu" -> 750L
+                    "wait" -> lastDuration.coerceIn(300L, 4000L)
+                    else -> 650L
                 }
                 delay(settleMs)
             }
@@ -430,6 +448,52 @@ class AgentExecutor(
                 val msg = if (ok) "Tapped $label" else "Failed to tap $label"
                 onLog(msg)
                 ExecutionResult(ok, msg)
+            }
+            "long_press", "long_click", "hold" -> {
+                val svc = requireService() ?: return missingServiceResult("long_press")
+                val ok = if (action.target.isNotBlank()) {
+                    svc.longClickNode(action.target)
+                } else {
+                    svc.longPressAt(action.x, action.y, if (action.durationMs >= 450L) action.durationMs else 720L)
+                }
+                val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
+                val msg = if (ok) "Long-pressed $label" else "Failed to long-press $label"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "open_more_menu", "more_menu", "overflow" -> {
+                val svc = requireService() ?: return missingServiceResult("open_more_menu")
+                val ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button"
+                onLog(msg)
+                ExecutionResult(ok, msg)
+            }
+            "share" -> {
+                val svc = requireService() ?: return missingServiceResult("share")
+                val directShare = withContext(Dispatchers.IO) {
+                    svc.findAndClickAny(listOf("Share", "Share via", "share_button", "action_share"), skipEditable = true)
+                }
+                if (directShare) {
+                    val msg = "Tapped Share"
+                    onLog(msg)
+                    ExecutionResult(true, msg)
+                } else {
+                    // In Samsung Gallery / PDF viewers, Share often sits inside the three-dot More menu.
+                    val openedMore = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                    if (!openedMore) {
+                        val msg = "Share not visible and More options (⋮) menu not found"
+                        onLog(msg)
+                        ExecutionResult(false, msg)
+                    } else {
+                        delay(650)
+                        val menuShare = withContext(Dispatchers.IO) {
+                            svc.findAndClickAny(listOf("Share", "Share PDF", "Share file", "Send file"), skipEditable = true)
+                        }
+                        val msg = if (menuShare) "Opened More menu (⋮) and tapped Share" else "Opened More menu (⋮), but Share option was not found"
+                        onLog(msg)
+                        ExecutionResult(menuShare, msg)
+                    }
+                }
             }
             "type", "input", "set_text" -> {
                 val svc = requireService() ?: return missingServiceResult("type")
@@ -693,33 +757,48 @@ class AgentExecutor(
         )
     }
 
-    internal fun parseActionJson(raw: String): AgentAction? {
+    internal fun parseActionsBatch(raw: String): List<AgentAction> {
         val trimmed = raw.trim()
         val start = trimmed.indexOf('{')
         val end = trimmed.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
+        if (start < 0 || end <= start) return emptyList()
         val jsonSlice = trimmed.substring(start, end + 1)
         return try {
             val obj = JSONObject(jsonSlice)
-            val action = obj.optString("action", "").trim()
-            if (action.isEmpty()) return null
-            AgentAction(
-                action = action,
-                target = obj.optString("target", "").trim(),
-                state = obj.optString("state", "").trim(),
-                text = obj.optString("text", ""),
-                submit = obj.optBoolean("submit", false),
-                x = obj.optDouble("x", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
-                y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
-                x2 = obj.optDouble("x2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
-                y2 = obj.optDouble("y2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
-                durationMs = obj.optLong("duration_ms", 300L),
-                reason = obj.optString("reason", "").trim()
-            )
+            val arr = obj.optJSONArray("actions")
+            if (arr != null && arr.length() > 0) {
+                val out = mutableListOf<AgentAction>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    parseActionObj(item)?.let { out.add(it) }
+                }
+                if (out.isNotEmpty()) return out
+            }
+            parseActionObj(obj)?.let { listOf(it) } ?: emptyList()
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse action JSON: $jsonSlice", e)
-            null
+            Log.w(TAG, "Failed to parse action batch JSON: $jsonSlice", e)
+            emptyList()
         }
+    }
+
+    internal fun parseActionJson(raw: String): AgentAction? = parseActionsBatch(raw).firstOrNull()
+
+    private fun parseActionObj(obj: JSONObject): AgentAction? {
+        val action = obj.optString("action", "").trim()
+        if (action.isEmpty()) return null
+        return AgentAction(
+            action = action,
+            target = obj.optString("target", "").trim(),
+            state = obj.optString("state", "").trim(),
+            text = obj.optString("text", ""),
+            submit = obj.optBoolean("submit", false),
+            x = obj.optDouble("x", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            y = obj.optDouble("y", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            x2 = obj.optDouble("x2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            y2 = obj.optDouble("y2", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            durationMs = obj.optLong("duration_ms", 300L),
+            reason = obj.optString("reason", "").trim()
+        )
     }
 
     private fun isLikelyMultiStep(raw: String): Boolean {

@@ -138,7 +138,7 @@ class LlmClient(
             append("Step: ").append(stepNumber).append(" of ").append(maxSteps).append('\n')
             if (history.isNotEmpty()) {
                 append("Previous steps:\n")
-                history.takeLast(8).forEach { append("- ").append(it).append('\n') }
+                history.takeLast(20).forEach { append("- ").append(it).append('\n') }
             }
             if (screenContext.isNotBlank()) {
                 append("Current screen:\n").append(screenContext)
@@ -160,7 +160,45 @@ class LlmClient(
         )
     }
 
-    /** Sends a continuous Gemini Live-style screen update and returns concise guidance text. */
+    /** Handles a spoken user utterance during continuous Live Assist conversation. */
+    suspend fun askLiveConversation(
+        spokenText: String,
+        goal: String,
+        screenContext: String,
+        screenshotBase64: String?,
+        recentTurns: List<String> = emptyList()
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = getSavedMode()
+        val apiKey = getSavedGeminiKey()
+        val geminiModel = getSavedGeminiModel()
+        val localEndpoint = getSavedLocalEndpoint()
+
+        val userMessage = buildString {
+            if (goal.isNotBlank()) append("Background goal: ").append(goal.trim()).append('\n')
+            if (recentTurns.isNotEmpty()) {
+                append("Recent conversation:\n")
+                recentTurns.takeLast(6).forEach { append(it).append('\n') }
+            }
+            append("User just said: ").append(spokenText.trim()).append('\n')
+            if (screenContext.isNotBlank()) {
+                append("Current screen nodes:\n").append(screenContext.take(4500))
+            }
+        }
+
+        request(
+            mode = mode,
+            apiKey = apiKey,
+            geminiModel = geminiModel,
+            localEndpoint = localEndpoint,
+            systemPrompt = LIVE_CONVERSATION_PROMPT,
+            userMessage = userMessage,
+            screenshotBase64 = if (mode == LlmMode.GEMINI) screenshotBase64 else null,
+            expectJson = false,
+            timeoutMs = 15000
+        )
+    }
+
+    /** Sends a continuous Live Assist screen update and returns concise guidance text. */
     suspend fun askLiveGuidance(
         goal: String,
         screenContext: String,

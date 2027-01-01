@@ -126,14 +126,14 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     /** Traverses the active window node tree into a bounded textual description for the LLM. */
-    fun readScreenNodes(maxChars: Int = 6500): String {
+    fun readScreenNodes(maxChars: Int = 9000): String {
         val root = getActiveRoot() ?: return ""
         val sb = StringBuilder()
         var visited = 0
         try {
             val pkg = root.packageName?.toString() ?: ""
             if (pkg.isNotEmpty()) sb.append("Package=\"").append(pkg).append("\"\n")
-            traverse(root, sb, depth = 0, maxDepth = 32, maxNodes = 280, maxChars = maxChars) {
+            traverse(root, sb, depth = 0, maxDepth = 34, maxNodes = 360, maxChars = maxChars) {
                 visited++
                 visited
             }
@@ -165,15 +165,20 @@ class AgentAccessibilityService : AccessibilityService() {
         val isEditable = node.isEditable
         val isCheckable = node.isCheckable
         val isChecked = node.isChecked
+        val isLongClickable = node.isLongClickable
+        val isSelected = node.isSelected
         val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
 
         val interesting = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() ||
-            isEditable || isCheckable || (node.isClickable && viewId.isNotEmpty())
+            isEditable || isCheckable || isLongClickable || isSelected ||
+            (node.isClickable && viewId.isNotEmpty())
 
         if (interesting) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             if (bounds.width() > 0 && bounds.height() > 0) {
+                val cx = (bounds.left + bounds.right) / 2
+                val cy = (bounds.top + bounds.bottom) / 2
                 if (cls.isNotEmpty()) sb.append(cls).append(' ')
                 if (text.isNotEmpty()) sb.append("Text=\"").append(text).append("\" ")
                 if (desc.isNotEmpty()) sb.append("Desc=\"").append(desc).append("\" ")
@@ -182,8 +187,10 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (viewId.isNotEmpty()) sb.append("Id=\"").append(viewId.substringAfterLast('/')).append("\" ")
                 if (isEditable) sb.append("Editable=true ")
                 if (isCheckable) sb.append("Checked=").append(isChecked).append(' ')
+                if (isSelected) sb.append("Selected=true ")
+                if (isLongClickable) sb.append("LongClick=true ")
                 sb.append("Click=").append(node.isClickable).append(' ')
-                sb.append("Bounds=[${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]\n")
+                sb.append("Center=($cx,$cy) Bounds=[${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]\n")
             }
         }
 
@@ -281,6 +288,83 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 60)
         return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "tap($x,$y)")
+    }
+
+    /** Dispatches a long-press gesture (default 700ms) for multi-select, context menus, and drag handles. */
+    suspend fun longPressAt(x: Float, y: Float, durationMs: Long = 700L): Boolean {
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) {
+            Log.w(TAG, "Invalid long-press coordinates: ($x, $y)")
+            return false
+        }
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 0.5f, y + 0.5f)
+        }
+        val clamped = durationMs.coerceIn(450L, 2500L)
+        val stroke = GestureDescription.StrokeDescription(path, 0, clamped)
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), "longPress($x,$y,${clamped}ms)")
+    }
+
+    /** Long-clicks a matching node using ACTION_LONG_CLICK or a center-point gesture fallback. */
+    suspend fun longClickNode(query: String): Boolean {
+        val needle = query.trim()
+        if (needle.isEmpty()) return false
+        val root = getActiveRoot() ?: return false
+        var match: AccessibilityNodeInfo? = null
+        var centerX = -1f
+        var centerY = -1f
+        val actionOk = try {
+            match = findMatchingNode(root, needle, exact = true, skipEditable = false)
+                ?: findMatchingNode(root, needle, exact = false, skipEditable = false)
+            if (match == null) return false
+            val bounds = Rect()
+            match.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                centerX = (bounds.left + bounds.right) * 0.5f
+                centerY = (bounds.top + bounds.bottom) * 0.5f
+            }
+            var cur: AccessibilityNodeInfo? = match
+            var ok = false
+            var hops = 0
+            while (cur != null && hops < 5) {
+                if (cur.isLongClickable && cur.isEnabled) {
+                    ok = cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    if (cur !== match && cur !== root) safeRecycle(cur)
+                    break
+                }
+                val next = cur.parent
+                if (cur !== match && cur !== root) safeRecycle(cur)
+                cur = next
+                hops++
+            }
+            ok
+        } finally {
+            if (match != null && match !== root) safeRecycle(match)
+            safeRecycle(root)
+        }
+        if (actionOk) return true
+        return if (centerX >= 0f && centerY >= 0f) {
+            longPressAt(centerX, centerY, 720L)
+        } else {
+            false
+        }
+    }
+
+    /** Opens the three-dot overflow / More options menu common in Samsung One UI and Android apps. */
+    fun openMoreMenu(): Boolean {
+        return findAndClickAny(
+            listOf(
+                "More options",
+                "More",
+                "more_button",
+                "more_options",
+                "sesl_more_menu",
+                "menu_more",
+                "overflow",
+                "Options"
+            ),
+            skipEditable = true
+        )
     }
 
     /** Dispatches a swipe gesture between two screen points. */
