@@ -104,13 +104,20 @@ class ScreenAnnotationView(context: Context) : View(context) {
         val t = (System.currentTimeMillis() % 1800L) / 1800f
         val pulse = 0.65f + 0.35f * sin(t * 2f * Math.PI).toFloat()
 
+        val winLoc = IntArray(2)
+        getLocationOnScreen(winLoc)
+        val offX = winLoc[0].toFloat()
+        val offY = winLoc[1].toFloat()
+
         for (item in annotations) {
             val sx = if (item.normalized) w / 1000f else 1f
             val sy = if (item.normalized) h / 1000f else 1f
-            val x1 = (item.x1 * sx).coerceIn(0f, w)
-            val y1 = (item.y1 * sy).coerceIn(0f, h)
-            val x2 = (item.x2 * sx).coerceIn(0f, w)
-            val y2 = (item.y2 * sy).coerceIn(0f, h)
+            val dx = if (item.normalized) 0f else offX
+            val dy = if (item.normalized) 0f else offY
+            val x1 = (item.x1 * sx - dx).coerceIn(0f, w)
+            val y1 = (item.y1 * sy - dy).coerceIn(0f, h)
+            val x2 = (item.x2 * sx - dx).coerceIn(0f, w)
+            val y2 = (item.y2 * sy - dy).coerceIn(0f, h)
 
             val baseColor = item.colorHex
             val glowAlpha = (115 * pulse).toInt().coerceIn(45, 145)

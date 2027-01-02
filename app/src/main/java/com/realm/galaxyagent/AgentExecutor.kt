@@ -174,7 +174,7 @@ class AgentExecutor(
         private const val TAG = "GalaxyAgentExec"
         private const val MAX_STEPS = 60
         private val VISION_PRIORITY_PACKAGES = listOf(
-            "vidmate", "youtube", "morphe", "revanced", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
+            "whatsapp", "w4b", "vidmate", "youtube", "morphe", "revanced", "tiktok", "instagram", "facebook", "chrome", "browser", "webview",
             "gallery", "photos", "camera", "pdf", "files", "myfiles", "subway", "surfer", "game", "farmer",
             "moviebox", "oneroom", "challegram", "telegram", "clock", "offlinegames", "offline", "watersort", "water.sort", "puzzle", "launcher"
         )
@@ -182,6 +182,8 @@ class AgentExecutor(
 
     private val executionLock = Mutex()
     private var torchOn = false
+    @Volatile
+    private var activeGoalText: String = ""
 
     fun isLocked(): Boolean = executionLock.isLocked
 
@@ -203,6 +205,7 @@ class AgentExecutor(
             return ExecutionResult(false, "Execution locked: another command is already running")
         }
         AgentStateBus.clearStop()
+        activeGoalText = command
         AgentStateBus.beginTask(command, if (unlimitedSteps) 0 else MAX_STEPS)
 
         try {
@@ -440,10 +443,47 @@ class AgentExecutor(
                     withContext(Dispatchers.IO) { svc?.takeScreenshotBase64(maxWidth = capW, quality = capQ) }
                 } else null
 
-                val enrichedScreenContext = if (isVidMate && screenshot != null) {
-                    "⚠ VIDMATE VISUAL MODE: Read the attached screenshot FIRST before tapping! Multiple duplicate/ad Download nodes exist in the UI tree. Ignore Sponsored cards, promo floating download agents, top-right badges, and MY FILES tab. Tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) right under the video thumbnail on the RIGHT side (left of ⋮). On the quality sheet, tap the desired quality and confirm Download.\n$screenContext"
+                val isWhatsApp = activePkg.contains("whatsapp") || activePkg.contains("w4b")
+                val saveGalleryGoal = isSaveToGalleryGoal(command)
+                val pointGoal = isPointAtGoal(command)
+                val expectedContact = extractExpectedWhatsAppContact(command)
+
+                val contextPrefixes = mutableListOf<String>()
+                if (isVidMate && screenshot != null) {
+                    contextPrefixes.add("⚠ VIDMATE VISUAL MODE: Read the attached screenshot FIRST before tapping! Multiple duplicate/ad Download nodes exist in the UI tree. Ignore Sponsored cards, promo floating download agents, top-right badges, and MY FILES tab. Tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) right under the video thumbnail on the RIGHT side (left of ⋮). On the quality sheet, tap the desired quality and confirm Download.")
                 } else if (isVidMate) {
-                    "⚠ VIDMATE WARNING: Screenshot unavailable—enable a Vision AI provider in Settings so Galaxy Agent can visually tell the real video download icon apart from ad/promo download agents.\n$screenContext"
+                    contextPrefixes.add("⚠ VIDMATE WARNING: Screenshot unavailable—enable a Vision AI provider in Settings so Galaxy Agent can visually tell the real video download icon apart from ad/promo download agents.")
+                }
+                if (isWhatsApp && saveGalleryGoal) {
+                    val openHeader = withContext(Dispatchers.IO) { svc?.readWhatsAppHeaderTitle().orEmpty() }
+                    if (openHeader.isNotBlank()) {
+                        val wrongChat = expectedContact.isNotBlank() && !openHeader.contains(expectedContact, ignoreCase = true)
+                        contextPrefixes.add(
+                            if (wrongChat) {
+                                "⛔ WRONG WHATSAPP CHAT OPEN: Header is \"$openHeader\", but the user asked for \"$expectedContact\"! Press BACK immediately and open \"$expectedContact\"!"
+                            } else {
+                                "✓ WHATSAPP CHAT HEADER: \"$openHeader\""
+                            }
+                        )
+                    }
+                    contextPrefixes.add(
+                        "⚠ WHATSAPP SAVE-TO-GALLERY MODE: NEVER tap Forward, Share, or Send! Save strictly ONE image at a time: " +
+                            "(1) Verify the open chat matches ${if (expectedContact.isNotBlank()) "\"$expectedContact\"" else "the requested sender"}. " +
+                            "(2) Tap 1 image thumbnail in the chat to open the full-screen viewer. " +
+                            "(3) If top toolbar is hidden, tap the image center once. " +
+                            "(4) Call {\"action\":\"open_more_menu\"} (top-right ⋮). " +
+                            "(5) Tap \"Save\". " +
+                            "(6) Press \"back\" (or swipe to the next image) and repeat for each image."
+                    )
+                }
+                if (pointGoal) {
+                    val hintTarget = expectedContact.ifBlank { extractPointTargetPhrase(command) }
+                    contextPrefixes.add(
+                        "✓ POINTING MODE: When the target is visible on screen, return {\"action\":\"draw_box\",\"target\":\"${hintTarget.ifBlank { "exact visible label" }}\",\"text\":\"$hintTarget\"} so Galaxy Agent snaps the glowing box onto its EXACT real screen bounds. Do NOT guess random coordinates or draw a box while still on the wrong app/screen."
+                    )
+                }
+                val enrichedScreenContext = if (contextPrefixes.isNotEmpty()) {
+                    contextPrefixes.joinToString("\n") + "\n" + screenContext
                 } else screenContext
 
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Step $step/$limitLabel: thinking...")
@@ -598,6 +638,7 @@ class AgentExecutor(
             AgentStateBus.update(status = OverlayStatus.ERROR, message = msg, isRunning = false)
             return ExecutionResult(false, msg)
         } finally {
+            activeGoalText = ""
             AgentStateBus.update(isRunning = false)
             executionLock.unlock()
         }
@@ -858,6 +899,17 @@ class AgentExecutor(
             }
             "tap", "click" -> {
                 val svc = requireService() ?: return missingServiceResult("tap")
+                val targetLower = action.target.trim().lowercase()
+                val activePkgNow = withContext(Dispatchers.IO) { svc.activePackageName().lowercase() }
+                val inWhatsApp = activePkgNow.contains("whatsapp") || activePkgNow.contains("w4b")
+                if (inWhatsApp && isSaveToGalleryGoal(activeGoalText)) {
+                    val forbidden = listOf("forward", "send", "share", "share via", "send to")
+                    if (forbidden.any { targetLower == it || targetLower.startsWith("$it ") }) {
+                        val msg = "Blocked '${action.target}': to save WhatsApp images to Gallery, tap 1 image → 3-dot More menu (⋮) → Save (never Forward/Share/Send)."
+                        onLog(msg)
+                        return ExecutionResult(false, msg)
+                    }
+                }
                 val label = if (action.target.isNotBlank()) "'${action.target}'" else "(${action.x.toInt()}, ${action.y.toInt()})"
                 val taps = action.count.coerceIn(1, 20)
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = if (taps > 1) "Tapping $label x$taps..." else "Tapping $label...")
@@ -903,12 +955,18 @@ class AgentExecutor(
                 val svc = requireService() ?: return missingServiceResult("open_more_menu")
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Opening More menu (⋮)...")
                 val ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
-                val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button"
+                val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button — if viewing a photo, tap the center once first to reveal the toolbar"
                 onLog(msg)
                 ExecutionResult(ok, msg)
             }
             "share" -> {
                 val svc = requireService() ?: return missingServiceResult("share")
+                val activePkgNow = withContext(Dispatchers.IO) { svc.activePackageName().lowercase() }
+                if ((activePkgNow.contains("whatsapp") || activePkgNow.contains("w4b")) && isSaveToGalleryGoal(activeGoalText)) {
+                    val msg = "Blocked 'share': user asked to save WhatsApp images to Gallery, not send/forward them. Tap 1 image → open_more_menu (⋮) → tap 'Save'."
+                    onLog(msg)
+                    return ExecutionResult(false, msg)
+                }
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Sharing...")
                 val directShare = withContext(Dispatchers.IO) {
                     svc.findAndClickAny(listOf("Share", "Share via", "share_button", "action_share"), skipEditable = true)
@@ -995,43 +1053,21 @@ class AgentExecutor(
             "split_screen" -> runGlobalAction("Split Screen") { it.performToggleSplitScreen() }.also { onLog(it.summary) }
             "lock", "lock_screen" -> runGlobalAction("Lock Screen") { it.performLockScreen() }.also { onLog(it.summary) }
             "screenshot" -> runGlobalAction("Screenshot") { it.performTakeScreenshot() }.also { onLog(it.summary) }
-            "draw_box", "box", "highlight" -> {
+            "draw_box", "box", "highlight", "point" -> {
                 ensureOverlayForDrawing()
                 val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
-                val ann = ScreenAnnotation(
-                    kind = AnnotationKind.BOX,
-                    x1 = if (action.x > 0f) action.x else 220f,
-                    y1 = if (action.y > 0f) action.y else 380f,
-                    x2 = if (action.x2 > 0f) action.x2 else 780f,
-                    y2 = if (action.y2 > 0f) action.y2 else 580f,
-                    label = label,
-                    colorHex = android.graphics.Color.parseColor("#00E5FF"),
-                    normalized = action.x <= 1000f && action.y <= 1000f && action.x2 <= 1000f && action.y2 <= 1000f
-                )
-                AgentStateBus.setAnnotations(listOf(ann))
-                val msg = "Drew box on screen${if (label.isNotBlank()) ": $label" else ""}"
-                onLog(msg)
-                ExecutionResult(true, msg)
-            }
-            "point" -> {
-                ensureOverlayForDrawing()
-                val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
-                val cx = if (action.x2 > 0f) action.x2 else if (action.x > 0f) action.x else 500f
-                val cy = if (action.y2 > 0f) action.y2 else if (action.y > 0f) action.y else 460f
-                val ann = ScreenAnnotation(
-                    kind = AnnotationKind.BOX,
-                    x1 = (cx - 120f).coerceAtLeast(20f),
-                    y1 = (cy - 65f).coerceAtLeast(40f),
-                    x2 = (cx + 120f).coerceAtMost(980f),
-                    y2 = (cy + 65f).coerceAtMost(960f),
-                    label = label,
-                    colorHex = android.graphics.Color.parseColor("#00E5FF"),
-                    normalized = true
-                )
-                AgentStateBus.setAnnotations(listOf(ann))
-                val msg = "Highlighted box on screen${if (label.isNotBlank()) ": $label" else ""}"
-                onLog(msg)
-                ExecutionResult(true, msg)
+                val res = resolveGroundedAnnotationBox(action, kind == "point")
+                if (res == null) {
+                    val miss = "Target '${label.ifBlank { action.target }}' is not visible on screen right now — scroll or open the right screen first (no random box drawn)."
+                    onLog(miss)
+                    ExecutionResult(false, miss)
+                } else {
+                    AgentStateBus.setAnnotations(listOf(res))
+                    val modeTag = if (!res.normalized) " (snapped to element)" else ""
+                    val msg = "Highlighted box on screen$modeTag${if (label.isNotBlank()) ": $label" else ""}"
+                    onLog(msg)
+                    ExecutionResult(true, msg)
+                }
             }
             "draw_arrow", "arrow" -> {
                 ensureOverlayForDrawing()
@@ -2046,5 +2082,150 @@ class AgentExecutor(
                 AgentAction("type", text = cleaned.substring(5))
             else -> null
         }
+    }
+
+    /**
+     * Resolves a glowing BOX annotation snapped tightly to real Accessibility node bounds whenever
+     * a target label exists on screen (fixing random boxes like "point at dad's chat").
+     * Returns null instead of fabricating a random box when the requested element isn't visible.
+     */
+    private fun resolveGroundedAnnotationBox(action: AgentAction, isPointAction: Boolean): ScreenAnnotation? {
+        val label = action.text.ifBlank { action.reason.ifBlank { action.target } }
+        val lowerAll = "${action.target} ${action.text} ${action.reason} $activeGoalText".lowercase()
+        val isChatLike = lowerAll.contains("chat") || lowerAll.contains("conversation") || lowerAll.contains("whatsapp") || lowerAll.contains("message")
+
+        val rawCandidates = listOf(
+            action.target,
+            action.text,
+            extractPointTargetPhrase(activeGoalText),
+            extractExpectedWhatsAppContact(activeGoalText),
+            action.reason
+        )
+        val candidates = LinkedHashSet<String>()
+        for (raw in rawCandidates) {
+            val t = raw.trim().trim('"', '\'', '.', ',', '!', '?')
+            if (t.length < 2) continue
+            candidates.add(t)
+            val stripped = t
+                .replace(Regex("""(?i)\b(?:point\s+at|highlight|box\s+around|show\s+where|the|my|chat\s+with|in\s+whatsapp|on\s+whatsapp)\b"""), " ")
+                .replace(Regex("""(?i)['’]s\s*(?:chat|message|profile|name|row|button|icon)?\b"""), " ")
+                .replace(Regex("""(?i)\b(?:chat|conversation|button|icon|option|row|item|tab|card|link|field)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (stripped.length >= 2) candidates.add(stripped)
+        }
+
+        val svc = AgentAccessibilityService.instance
+        if (svc != null && candidates.isNotEmpty()) {
+            for (cand in candidates) {
+                // Skip overly generic labels so we don't snap to the whole WhatsApp header word.
+                if (cand.lowercase() in setOf("whatsapp", "screen", "here", "this", "that", "there", "box", "arrow")) continue
+                val rect = svc.findNodeBounds(cand, skipEditable = false, preferRow = isChatLike)
+                if (rect != null) {
+                    val dm = context.resources.displayMetrics
+                    val pad = (6f * dm.density).coerceIn(8f, 20f)
+                    val l = (rect.left - pad).coerceAtLeast(2f)
+                    val t = (rect.top - pad).coerceAtLeast(2f)
+                    val r = (rect.right + pad).coerceAtMost(dm.widthPixels.toFloat() - 2f)
+                    val b = (rect.bottom + pad).coerceAtMost(dm.heightPixels.toFloat() - 2f)
+                    return ScreenAnnotation(
+                        kind = AnnotationKind.BOX,
+                        x1 = l,
+                        y1 = t,
+                        x2 = r,
+                        y2 = b,
+                        label = label.ifBlank { cand },
+                        colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                        normalized = false
+                    )
+                }
+            }
+        }
+
+        // If user asked to point at a named chat/contact that isn't visible yet, refuse to draw a fake box.
+        val hasNamedTarget = action.target.isNotBlank() || (isPointAtGoal(activeGoalText) && extractPointTargetPhrase(activeGoalText).isNotBlank())
+        val hasExplicitBox = action.x2 > action.x && action.y2 > action.y && (action.x > 0f || action.y > 0f)
+        if (hasNamedTarget && svc != null && (isChatLike || !hasExplicitBox)) {
+            return null
+        }
+
+        // Fallback only when the LLM supplied real coordinates (never fabricate hardcoded defaults!).
+        val x1 = action.x
+        val y1 = action.y
+        val x2 = action.x2
+        val y2 = action.y2
+        if (x1 <= 0f && y1 <= 0f && x2 <= 0f && y2 <= 0f) return null
+
+        val dm = context.resources.displayMetrics
+        val looksLikeNormalized = x1 <= 1000f && y1 <= 1000f && x2 <= 1000f && y2 <= 1000f &&
+            (dm.heightPixels > 1200 && maxOf(x1, y1, x2, y2) <= 1000f)
+
+        return if (isPointAction || x2 <= 0f || y2 <= 0f || (x2 <= x1 && y2 <= y1)) {
+            val cx = if (x2 > 0f && x2 != x1) x2 else x1
+            val cy = if (y2 > 0f && y2 != y1) y2 else y1
+            val halfW = if (looksLikeNormalized) 120f else dm.widthPixels * 0.14f
+            val halfH = if (looksLikeNormalized) 60f else dm.heightPixels * 0.045f
+            val maxW = if (looksLikeNormalized) 980f else dm.widthPixels - 8f
+            val maxH = if (looksLikeNormalized) 960f else dm.heightPixels - 8f
+            ScreenAnnotation(
+                kind = AnnotationKind.BOX,
+                x1 = (cx - halfW).coerceAtLeast(10f),
+                y1 = (cy - halfH).coerceAtLeast(20f),
+                x2 = (cx + halfW).coerceAtMost(maxW),
+                y2 = (cy + halfH).coerceAtMost(maxH),
+                label = label,
+                colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                normalized = looksLikeNormalized
+            )
+        } else {
+            ScreenAnnotation(
+                kind = AnnotationKind.BOX,
+                x1 = x1,
+                y1 = y1,
+                x2 = x2,
+                y2 = y2,
+                label = label,
+                colorHex = android.graphics.Color.parseColor("#00E5FF"),
+                normalized = looksLikeNormalized
+            )
+        }
+    }
+
+    private fun isSaveToGalleryGoal(goal: String): Boolean {
+        val g = goal.lowercase()
+        val wantsSave = g.contains("save") || g.contains("download")
+        val mediaWord = g.contains("image") || g.contains("photo") || g.contains("pic") ||
+            g.contains("video") || g.contains("media") || g.contains("gallery")
+        val explicitSend = Regex("""\b(?:send\s+(?:it|them|this|that)\s+to|forward\s+to|share\s+(?:it|them)?\s*to)\b""").containsMatchIn(g)
+        return wantsSave && mediaWord && !explicitSend
+    }
+
+    private fun isPointAtGoal(goal: String): Boolean {
+        val g = goal.lowercase()
+        return g.contains("point at") || g.contains("point to") || g.contains("highlight") || g.contains("box around") || g.contains("show me where")
+    }
+
+    private fun extractPointTargetPhrase(goal: String): String {
+        val m = Regex("""(?i)(?:point\s+(?:at|to)|highlight|box\s+around|show\s+(?:me\s+)?where(?:\s+is)?)\s+(?:the\s+|my\s+)?(.+?)(?:\s+in\s+\w+|\s+on\s+(?:the\s+)?screen|[.!?]|$)""")
+            .find(goal.trim())
+        return m?.groupValues?.get(1)?.trim().orEmpty()
+    }
+
+    private fun extractExpectedWhatsAppContact(goal: String): String {
+        val patterns = listOf(
+            Regex("""(?i)\b(?:images?|photos?|pics?|pictures?|videos?|media)\s+(?:my\s+|from\s+)?([a-zA-Z0-9 _.-]+?)\s+sent\b"""),
+            Regex("""(?i)\bsent\s+by\s+(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|\s+to|[.!?]|$)"""),
+            Regex("""(?i)\bfrom\s+(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|\s+to|\s+whatsapp|[.!?]|$)"""),
+            Regex("""(?i)\b(?:my\s+)?([a-zA-Z0-9 _.-]+?)['’]s\s+(?:chat|conversation|whatsapp|messages?)\b"""),
+            Regex("""(?i)\bchat\s+(?:with\s+)?(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|[.!?]|$)""")
+        )
+        for (p in patterns) {
+            val hit = p.find(goal.trim())?.groupValues?.get(1)?.trim().orEmpty()
+            val cleaned = hit.replace(Regex("""(?i)\b(?:my|the|whatsapp|gallery|images?|photos?)\b"""), "").trim()
+            if (cleaned.length in 2..32 && cleaned.lowercase() !in setOf("whatsapp", "gallery", "chat", "me")) {
+                return cleaned
+            }
+        }
+        return ""
     }
 }

@@ -389,21 +389,30 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Opens the three-dot overflow / More options menu common in Samsung One UI and Android apps. */
-    fun openMoreMenu(): Boolean {
-        return findAndClickAny(
-            listOf(
+    /** Opens the three-dot overflow / More options menu common in Samsung One UI, WhatsApp, and Android apps. */
+    suspend fun openMoreMenu(): Boolean {
+        val hit = findAndTapByLabelsOrIds(
+            labels = listOf(
                 "More options",
                 "More",
-                "more_button",
+                "Options",
+                "Menu"
+            ),
+            idHints = listOf(
+                "menuitem_overflow",
+                "overflow_menu",
+                "more_options_button",
                 "more_options",
+                "more_button",
                 "sesl_more_menu",
+                "toolbar_more",
+                "action_more",
                 "menu_more",
-                "overflow",
-                "Options"
+                "overflow"
             ),
             skipEditable = true
         )
+        return hit != null
     }
 
     /** Dispatches a swipe gesture between two screen points. */
@@ -811,6 +820,89 @@ class AgentAccessibilityService : AccessibilityService() {
             ((b.left + b.right) * 0.5f) to ((b.top + b.bottom) * 0.5f)
         } finally {
             if (match != null && match !== root) safeRecycle(match)
+            safeRecycle(root)
+        }
+    }
+
+    /**
+     * Returns the exact screen pixel Rect of the best node matching [query], or null if not visible.
+     * When [preferRow] is true (e.g. pointing at a WhatsApp chat row like "Dad"), expands small text
+     * labels up to their clickable full-width list row container so the highlight wraps the whole row.
+     */
+    fun findNodeBounds(query: String, skipEditable: Boolean = false, preferRow: Boolean = false): Rect? {
+        val needle = query.trim()
+        if (needle.isEmpty()) return null
+        val root = getActiveRoot() ?: return null
+        var match: AccessibilityNodeInfo? = null
+        return try {
+            match = findMatchingNode(root, needle, exact = true, skipEditable = skipEditable)
+                ?: findMatchingNode(root, needle, exact = false, skipEditable = skipEditable)
+            if (match == null) return null
+
+            val b = Rect()
+            match.getBoundsInScreen(b)
+            if (b.width() <= 0 || b.height() <= 0) return null
+
+            if (preferRow) {
+                val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                var cur: AccessibilityNodeInfo? = match.parent
+                var hops = 0
+                while (cur != null && hops < 4) {
+                    val pb = Rect()
+                    cur.getBoundsInScreen(pb)
+                    val looksLikeRow = (cur.isClickable || cur.isLongClickable) &&
+                        pb.width() >= (screenW * 0.72f).toInt() &&
+                        pb.height() in 90..360
+                    if (looksLikeRow) {
+                        if (cur !== match && cur !== root) safeRecycle(cur)
+                        return pb
+                    }
+                    val next = cur.parent
+                    if (cur !== match && cur !== root) safeRecycle(cur)
+                    cur = next
+                    hops++
+                }
+                if (cur != null && cur !== match && cur !== root) safeRecycle(cur)
+            }
+            b
+        } finally {
+            if (match != null && match !== root) safeRecycle(match)
+            safeRecycle(root)
+        }
+    }
+
+    /** Reads the currently open WhatsApp chat header contact/group name from the top toolbar band. */
+    fun readWhatsAppHeaderTitle(): String {
+        val root = getActiveRoot() ?: return ""
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        return try {
+            collectNodes(root, nodes, maxNodes = 90)
+            // First prefer known WhatsApp / toolbar title view IDs.
+            for (n in nodes) {
+                val id = n.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                if (id == "conversation_contact_name" || id == "toolbar_title" || id == "contact_name") {
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    if (t.isNotEmpty()) return t
+                }
+            }
+            // Fallback: highest non-generic label inside top toolbar band.
+            val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            val candidates = nodes.mapNotNull { n ->
+                val t = n.text?.toString()?.trim().orEmpty()
+                if (t.isEmpty() || t.length > 48) return@mapNotNull null
+                val lower = t.lowercase()
+                if (lower in setOf("whatsapp", "chats", "updates", "calls", "communities", "search", "ask meta ai or search", "back", "more options", "online", "typing...", "last seen")) {
+                    return@mapNotNull null
+                }
+                val b = Rect()
+                n.getBoundsInScreen(b)
+                if (b.top in 40..280 && b.left < screenW * 0.72f && b.height() in 24..140) b.top to t else null
+            }
+            candidates.minByOrNull { it.first }?.second.orEmpty()
+        } catch (_: Exception) {
+            ""
+        } finally {
+            nodes.forEach { if (it !== root) safeRecycle(it) }
             safeRecycle(root)
         }
     }

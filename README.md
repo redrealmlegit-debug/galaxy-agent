@@ -130,7 +130,8 @@ adb shell am broadcast \
 - `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or One UI App Drawer Search bar below (never opens Play Store).
 - `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts the stopwatch or timer (never searches Google).
 - `"draw bidoof"` / `"draw taj mahal"` / `"draw ferrari"` / `"draw a horse"` → matches **all 1,025 Pokémon (Gen 1–9)** via PokéAPI official artwork (even without saying "Pokémon"), or fetches crisp real pictures for almost anything else via Wikipedia (zero API key, disk-cached with vibrant glowing card borders). Say `"sketch cat"` / `"draw pokeball"` for smooth Bézier vector outlines, or `"draw 400 + 200 on the screen"` for glowing math cards.
-- `"point at the download button"` → prefers an animated glowing **box** around the target.
+- `"open WhatsApp and point at dad's chat"` → snaps the glowing **box** tightly to the exact live Accessibility bounds of Dad's chat row (never draws a random guessed box).
+- `"save the images my dad sent me in WhatsApp to gallery"` → verifies the open WhatsApp chat header matches **Dad**, blocks accidental **Forward / Share / Send** taps, and saves strictly **1 image at a time → 3-dot More menu (⋮) → Save**.
 - `"show BDTS on the map"` → understands Indian railway codes & slangs (`BDTS` → Bandra Terminus, `NDB` → Nandurbar, `NK`/`NSK` → Nashik, `CSMT`, `LTT`, etc.) and launches Google Maps directly.
 - `"nashik to ndb distance"` → asks your configured AI API first and displays the answer; falls back to Google Search with an animated box around the answer area.
 - `"set a reminder for tomorrow at 10 pm"` → opens **Samsung Reminder**, taps the bottom bar, fills details, and completes multi-stage **Set / Done / Save / Tick (`✓`)** confirmation.

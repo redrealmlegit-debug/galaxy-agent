@@ -107,7 +107,16 @@ class LlmClient(
             - MAPS & LOCATIONS: When asked to show a place/station on Maps (like "show BDTS on the map" or "show nashik in maps"), ALWAYS use {"action":"open_maps","target":"<expanded place name>"} — NEVER search Samsung Finder for a place! If typing manually inside Maps, ALWAYS tap the search bar first to focus it before calling "type".
             - SAMSUNG REMINDER: When asked to set a reminder, ALWAYS use {"action":"open_reminder","text":"<reminder details>"} (or open Samsung Reminder, tap the bottom search/add bar first, THEN fill the details & time/date). After entering the time/date (e.g. "tomorrow at 10 pm"), ALWAYS tap BOTH the time-picker "Done"/"Set"/"OK" button AND the final "Save" / "Set reminder" / Tick (✓) icon — NEVER return "done" while Save/Set/Tick/Cancel is still visible!
             - MEMORY: If user says "remember ...", use {"action":"remember","text":"<fact>"}. If user says "forget ...", use {"action":"forget","target":"<keyword>"}.
-            - POINTING & DRAWING: When pointing at something on screen, ALWAYS prefer a glowing "draw_box" rather than a line/arrow! When asked to draw an object (e.g. "draw a cat", "draw a horse"), use "draw_sketch" (never just write the word!).
+            - POINTING & DRAWING: When pointing at an element on screen (e.g. "point at dad's chat"), ALWAYS use {"action":"draw_box","target":"Dad","text":"Dad's chat"} — passing the EXACT element name in "target" lets Galaxy Agent snap the glowing box to its real screen bounds (never guess random coords!). Only pass x/y/x2/y2 if the element has no text label. When asked to draw an object (e.g. "draw a cat", "draw a horse"), use "draw_sketch" (never just write the word!).
+            - WHATSAPP — CHATTING, POINTING & SAVING IMAGES:
+              * Always verify the TOP chat header matches the EXACT requested contact (e.g. "Dad", NEVER open or touch "Mom" or another chat!).
+              * When asked to SAVE/DOWNLOAD images/photos/videos someone sent in WhatsApp to Gallery: NEVER tap Forward, Share, or Send! Save strictly ONE image at a time:
+                1. Open the sender's exact chat (confirm header matches sender).
+                2. Tap 1 image thumbnail inside the chat to open the full-screen viewer.
+                3. If the top toolbar is hidden in the viewer, tap the center of the image once.
+                4. Call "open_more_menu" (top-right vertical 3-dots ⋮).
+                5. Tap "Save" in that dropdown menu (wait for confirmation).
+                6. Press "back" (or swipe left/right in the viewer) to move to the next image and repeat for every requested image.
             - CLOCK, STOPWATCH, TIMERS & ALARMS:
               * Stopwatch -> {"action":"open_stopwatch","state":"start"}. Timer -> {"action":"set_timer","duration_ms":600000,"target":"Timer"}.
               * Single alarm -> {"action":"set_alarm","x":hour24,"y":minute,"target":"label"}. Continuous alarms -> {"action":"set_alarms","text":"<exact request>"}.
