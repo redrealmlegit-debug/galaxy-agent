@@ -8,7 +8,10 @@ PROGRESS.md for Galaxy Agent Android App
 [x] app/src/main/res/values/strings.xml ("Galaxy Agent") & styles.xml & xml/file_paths.xml
 [x] app/src/main/res/xml/accessibility_service_config.xml
 [x] app/src/main/java/com/realm/galaxyagent/FrostedGlass.kt (8 widget-matched Expressive palettes incl. Ocean Teal/Berry Rose/AMOLED, CardStyleMode, Outlines, MaterialExpressiveLogo, FloatingBlurredTopBarBackground, zero-alloc rubber-band overscroll)
-[x] app/src/main/java/com/realm/galaxyagent/VisualConfig.kt (11 animated backgrounds incl. Snow crystals & Shapes, low-pass tilt Parallax sensor, Seasonal themes)
+[x] app/src/main/java/com/realm/galaxyagent/VisualConfig.kt (continuous delta-time physics engine: 3D wireframe polyhedra Shapes, forward warp-speed Space, slower Snow without seasonal overrides, Lava lamp metaballs, crossfade transitions, tilt & touch reactivity across all 11 modes)
+[x] app/src/main/java/com/realm/galaxyagent/FontManager.kt (System, Comic Sans, Rounded, Serif, Mono, Condensed, Light + safe .zip/.ttf/.otf font pack importer + UI Scale + Typography builder)
+[x] app/src/main/java/com/realm/galaxyagent/AppLockManager.kt (Fingerprint-only Class-3 no-Face, Face & Fingerprint, PIN, Password, 3×3 Pattern lock + warning & setup dialogs + AMOLED AppLockOverlay)
+[x] app/src/main/java/com/realm/galaxyagent/DeveloperOptions.kt (locked power-user Developer Options with warning dialog, Wireless Debugging status/launcher, ADB TCP ping test)
 [x] app/src/main/java/com/realm/galaxyagent/AppIconManager.kt (6 switchable Material Expressive launcher icons via activity-alias + 5 floating pill icon styles)
 [x] app/src/main/java/com/realm/galaxyagent/MemoryStore.kt (persistent user memory store injected into LLM prompts)
 [x] app/src/main/java/com/realm/galaxyagent/PokedexHelper.kt (full 1,025 Pokémon index cached from PokéAPI + official artwork PNG caching + type-matched glow colors)

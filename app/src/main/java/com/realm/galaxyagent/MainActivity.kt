@@ -90,6 +90,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -118,6 +120,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -128,9 +131,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -145,7 +150,7 @@ private enum class AppTab(val label: String) {
     SETTINGS("Settings")
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     companion object {
         private const val TAG = "GalaxyAgentUI"
@@ -158,12 +163,13 @@ class MainActivity : ComponentActivity() {
         private const val PREF_TOP_BAR_BLUR = "visual_top_bar_blur"
         private const val PREF_BG_ANIMATION = "visual_bg_animation"
         private const val PREF_PARALLAX = "visual_parallax"
-        private const val PREF_SEASONAL = "visual_seasonal"
     }
 
     private var receiverRegistered = false
     private val resumeTick = mutableIntStateOf(0)
     private val triggerCommand = mutableStateOf<String?>(null)
+    private val appUnlocked = mutableStateOf(true)
+    private var wentToBackground = false
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -174,6 +180,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LiveChipNotifier.init(applicationContext)
+        appUnlocked.value = AppLockManager.getMode(this) == AppLockMode.OFF
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -207,9 +214,20 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        wentToBackground = true
+    }
+
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        if (wentToBackground) {
+            wentToBackground = false
+            if (AppLockManager.getMode(this) != AppLockMode.OFF && AppLockManager.getLockOnBackground(this)) {
+                appUnlocked.value = false
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -281,19 +299,42 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(runCatching { BgAnimationType.valueOf(saved ?: "") }.getOrDefault(BgAnimationType.SHAPES))
         }
         var parallaxEnabled by remember { mutableStateOf(prefs.getBoolean(PREF_PARALLAX, true)) }
-        var seasonalThemes by remember { mutableStateOf(prefs.getBoolean(PREF_SEASONAL, true)) }
         var appIconVariant by remember { mutableStateOf(AppIconManager.getSavedAppIcon(context)) }
         var pillIconStyle by remember { mutableStateOf(AppIconManager.getSavedPillIcon(context)) }
+        var appFontChoice by remember { mutableStateOf(FontManager.getSavedFontChoice(context)) }
+        var customFontPath by remember { mutableStateOf(FontManager.getSavedCustomFontPath(context)) }
+        var importedFonts by remember { mutableStateOf(FontManager.listImportedFonts(context)) }
+        var uiScale by remember { mutableFloatStateOf(FontManager.getSavedUiScale(context)) }
+        val touchRippleState = remember { TouchRippleState() }
+
+        // App Lock & Biometrics state
+        var appLockMode by remember { mutableStateOf(AppLockManager.getMode(context)) }
+        var lockOnBg by remember { mutableStateOf(AppLockManager.getLockOnBackground(context)) }
+        var pendingLockSetupMode by remember { mutableStateOf<AppLockMode?>(null) }
+
+        // Power-user Developer Options & Wireless Debugging state (locked by default!)
+        var devUnlocked by remember { mutableStateOf(DeveloperOptionsManager.isUnlocked(context)) }
+        var showDevWarning by remember { mutableStateOf(false) }
+        var adbHost by remember { mutableStateOf(DeveloperOptionsManager.getAdbHost(context)) }
+        var adbPairPort by remember { mutableStateOf(DeveloperOptionsManager.getAdbPairPort(context)) }
+        var preferAdb by remember { mutableStateOf(DeveloperOptionsManager.getPreferAdb(context)) }
+        var verboseCoords by remember { mutableStateOf(DeveloperOptionsManager.getVerboseCoords(context)) }
+        var adbTestStatus by remember { mutableStateOf("") }
+        var isTestingAdb by remember { mutableStateOf(false) }
+
         val expressiveColors = rememberExpressiveColors(expressivePalette, context)
-        val visualSettings = remember(cardStyle, gradientPreset, showOutlines, topBarBlur, bgAnimation, parallaxEnabled, seasonalThemes) {
+        val appFontFamily = remember(appFontChoice, customFontPath, importedFonts.size) {
+            FontManager.resolveFontFamily(context, appFontChoice, customFontPath)
+        }
+        val appTypography = remember(appFontFamily) { FontManager.buildTypography(appFontFamily) }
+        val visualSettings = remember(cardStyle, gradientPreset, showOutlines, topBarBlur, bgAnimation, parallaxEnabled) {
             VisualSettingsState(
                 cardStyle = cardStyle,
                 gradientPreset = gradientPreset,
                 showOutlines = showOutlines,
                 topBarBlur = topBarBlur,
                 bgAnimation = bgAnimation,
-                parallaxEnabled = parallaxEnabled,
-                seasonalThemes = seasonalThemes
+                parallaxEnabled = parallaxEnabled
             )
         }
 
@@ -492,7 +533,9 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(PREF_TOP_BAR_BLUR, topBarBlur)
                 .putString(PREF_BG_ANIMATION, bgAnimation.name)
                 .putBoolean(PREF_PARALLAX, parallaxEnabled)
-                .putBoolean(PREF_SEASONAL, seasonalThemes)
+                .putString(FontManager.PREF_FONT_CHOICE, appFontChoice.name)
+                .putString(FontManager.PREF_CUSTOM_FONT_PATH, customFontPath)
+                .putFloat(FontManager.PREF_UI_SCALE, uiScale)
                 .apply()
             if (showFeedback) {
                 appendLog("Saved settings (provider=${llmMode.displayName}, model=${currentModel(llmMode)})")
@@ -601,6 +644,23 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
         }
 
+        val fontImportLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val name = queryDisplayName(context, uri)
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { FontManager.importFontsFromUri(context, uri, name) }
+                importedFonts = FontManager.listImportedFonts(context)
+                if (res.success && res.importedFiles.isNotEmpty()) {
+                    appFontChoice = AppFontChoice.CUSTOM
+                    customFontPath = res.importedFiles.first().absolutePath
+                }
+                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                appendLog(res.message)
+            }
+        }
+
         val importLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument()
         ) { uri: Uri? ->
@@ -692,15 +752,56 @@ class MainActivity : ComponentActivity() {
             unfocusedContainerColor = Color(0x26000000)
         )
 
+        val baseDensity = LocalDensity.current
+        val scaledDensity = remember(baseDensity.density, baseDensity.fontScale, uiScale) {
+            Density(density = baseDensity.density * uiScale, fontScale = baseDensity.fontScale)
+        }
+
+        CompositionLocalProvider(LocalDensity provides scaledDensity) {
+        MaterialTheme(colorScheme = MaterialTheme.colorScheme, typography = appTypography) {
         ProvideExpressiveGlass(expressiveColors) {
         ProvideVisualSettings(visualSettings) {
-        Box(modifier = Modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(FrostedTokens.PitchBlack)
+                .pointerInput(Unit) {
+                    // Passive observer: reacts to every touch/drag across the app without blocking scroll/clicks!
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull()
+                            if (change != null) {
+                                if (change.pressed) {
+                                    val prevX = touchRippleState.xPx
+                                    val prevY = touchRippleState.yPx
+                                    val nx = change.position.x
+                                    val ny = change.position.y
+                                    if (touchRippleState.active) {
+                                        touchRippleState.vxPx = (nx - prevX).coerceIn(-80f, 80f)
+                                        touchRippleState.vyPx = (ny - prevY).coerceIn(-80f, 80f)
+                                    } else {
+                                        touchRippleState.vxPx = 0f
+                                        touchRippleState.vyPx = 0f
+                                    }
+                                    touchRippleState.xPx = nx
+                                    touchRippleState.yPx = ny
+                                    touchRippleState.active = true
+                                    touchRippleState.energy = 1f
+                                } else {
+                                    touchRippleState.active = false
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
             AnimatedExpressiveBackground(
                 animationType = bgAnimation,
-                seasonalThemes = seasonalThemes,
                 parallaxEnabled = parallaxEnabled,
                 lightweight = lightweightGlass,
-                blurMode = glassBlurMode
+                blurMode = glassBlurMode,
+                touchState = touchRippleState
             )
 
             Scaffold(
@@ -827,21 +928,6 @@ class MainActivity : ComponentActivity() {
                         ) {
                         if (tab == AppTab.HOME) {
                             // ===== HOME SECTION =====
-                            if (seasonalThemes) {
-                                SeasonalThemeHelper.activeSeasonalGreeting()?.let { greeting ->
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = greeting,
-                                            color = FrostedTokens.TextHigh,
-                                            fontSize = 19.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
                             // Compact readiness pills
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1816,17 +1902,7 @@ class MainActivity : ComponentActivity() {
 
                                 Spacer(Modifier.height(2.dp))
                                 Text("Background Animation", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                if (seasonalThemes) {
-                                    SeasonalThemeHelper.activeSeasonalBanner()?.let { banner ->
-                                        Surface(
-                                            color = expressiveColors.primary.copy(alpha = 0.20f),
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.fillMaxWidth().border(1.dp, expressiveColors.primary.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
-                                        ) {
-                                            Text(banner, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                                        }
-                                    }
-                                }
+                                Text("Physics-driven animations that react to touch & device tilt (no loop breaks).", color = FrostedTokens.TextMuted, fontSize = 10.sp)
                                 // 3-column grid of all 11 animated backgrounds
                                 val animRows = remember { BgAnimationType.values().toList().chunked(3) }
                                 animRows.forEach { rowItems ->
@@ -1863,11 +1939,306 @@ class MainActivity : ComponentActivity() {
                                         repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
-                                SettingSwitchRow("Parallax effect", "Smooth background shifting when tilting the device", parallaxEnabled) {
+                                SettingSwitchRow("Parallax & tilt physics", "Smooth background shifting & gravity when tilting", parallaxEnabled) {
                                     parallaxEnabled = it; saveSettings(false)
                                 }
-                                SettingSwitchRow("Seasonal themes", "Festive backgrounds and greetings during holidays", seasonalThemes) {
-                                    seasonalThemes = it; saveSettings(false)
+                            }
+
+                            // 4) Fonts (Comic Sans & ZIP Import), UI Scale & Restore Defaults
+                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("Fonts & UI Scale", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AppFontChoice.values().forEach { font ->
+                                        FilterChip(
+                                            selected = appFontChoice == font,
+                                            onClick = {
+                                                appFontChoice = font
+                                                FontManager.saveFontSelection(context, font, customFontPath)
+                                                saveSettings(false)
+                                                appendLog("Font set to ${font.displayName}")
+                                            },
+                                            label = { Text(font.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.28f),
+                                                selectedLabelColor = expressiveColors.primary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    onClick = {
+                                        fontImportLauncher.launch(arrayOf("application/zip", "font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"))
+                                    }
+                                ) {
+                                    Text("Import Font Pack (.zip / .ttf / .otf)", color = expressiveColors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (importedFonts.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        importedFonts.forEach { file ->
+                                            val active = appFontChoice == AppFontChoice.CUSTOM && customFontPath == file.absolutePath
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = {
+                                                    appFontChoice = AppFontChoice.CUSTOM
+                                                    customFontPath = file.absolutePath
+                                                    FontManager.saveFontSelection(context, AppFontChoice.CUSTOM, file.absolutePath)
+                                                    saveSettings(false)
+                                                },
+                                                label = { Text(file.nameWithoutExtension.take(18), fontSize = 10.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = expressiveColors.tertiary.copy(alpha = 0.28f),
+                                                    selectedLabelColor = expressiveColors.tertiary,
+                                                    labelColor = FrostedTokens.TextMuted
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("UI Scale", color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("${String.format(Locale.US, "%.2f", uiScale)}×", color = expressiveColors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Slider(
+                                    value = uiScale,
+                                    onValueChange = { uiScale = it.coerceIn(0.82f, 1.24f) },
+                                    onValueChangeFinished = { FontManager.saveUiScale(context, uiScale) },
+                                    valueRange = 0.82f..1.24f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = expressiveColors.primary,
+                                        activeTrackColor = expressiveColors.primary
+                                    )
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("Small" to 0.88f, "Normal" to 1.0f, "Large" to 1.12f, "XL" to 1.20f).forEach { (lbl, valScale) ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(uiScale - valScale) < 0.03f,
+                                            onClick = { uiScale = valScale; FontManager.saveUiScale(context, valScale) },
+                                            label = { Text(lbl, fontSize = 10.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.26f),
+                                                selectedLabelColor = expressiveColors.primary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    onClick = {
+                                        expressivePalette = ExpressivePalette.DYNAMIC
+                                        cardStyle = CardStyleMode.DEFAULT
+                                        gradientPreset = GradientPreset.OCEAN_TEAL
+                                        showOutlines = true
+                                        topBarBlur = true
+                                        glassBlurMode = GlassBlurMode.SOFT
+                                        lightweightGlass = recommendedLightweight
+                                        bgAnimation = BgAnimationType.SHAPES
+                                        parallaxEnabled = true
+                                        appFontChoice = AppFontChoice.SYSTEM
+                                        customFontPath = ""
+                                        uiScale = 1.0f
+                                        pillIconStyle = PillIconStyle.EXPRESSIVE_LOGO
+                                        appIconVariant = AppIconVariant.EXPRESSIVE
+                                        FontManager.saveFontSelection(context, AppFontChoice.SYSTEM, "")
+                                        FontManager.saveUiScale(context, 1.0f)
+                                        AppIconManager.savePillIcon(context, PillIconStyle.EXPRESSIVE_LOGO)
+                                        AppIconManager.applyAppIcon(context, AppIconVariant.EXPRESSIVE)
+                                        OverlayService.refreshPillIcon(context)
+                                        saveSettings(false)
+                                        GalaxyWidgetProvider.updateAllWidgets(context)
+                                        Toast.makeText(context, "Visuals restored to defaults", Toast.LENGTH_SHORT).show()
+                                        appendLog("Restored all visual defaults")
+                                    }
+                                ) {
+                                    Text("Restore Visual Defaults", color = FrostedTokens.AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            // 5) Security & App Lock (Fingerprint only, Face+Fingerprint, PIN, Password, Pattern!)
+                            FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("Security & App Lock", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Choose Fingerprint only (no Face), Face & Fingerprint, PIN, Password, or 3×3 Pattern.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                val lockRows = remember { AppLockMode.values().toList().chunked(2) }
+                                lockRows.forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        pair.forEach { mode ->
+                                            val sel = appLockMode == mode
+                                            Surface(
+                                                color = if (sel) FrostedTokens.MintAccent.copy(alpha = 0.24f) else Color(0x1CFFFFFF),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .border(
+                                                        width = if (sel) 1.5.dp else 1.dp,
+                                                        color = if (sel) FrostedTokens.MintAccent else Color(0x28FFFFFF),
+                                                        shape = RoundedCornerShape(14.dp)
+                                                    )
+                                                    .clickable {
+                                                        when (mode) {
+                                                            AppLockMode.OFF -> {
+                                                                appLockMode = AppLockMode.OFF
+                                                                AppLockManager.setMode(context, AppLockMode.OFF)
+                                                                appUnlocked.value = true
+                                                                Toast.makeText(context, "App Lock turned off", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            AppLockMode.FINGERPRINT_ONLY -> {
+                                                                if (!AppLockManager.canUseFingerprintOnly(context)) {
+                                                                    Toast.makeText(context, "No Class-3 Fingerprint enrolled in Android Settings", Toast.LENGTH_LONG).show()
+                                                                } else {
+                                                                    appLockMode = mode
+                                                                    AppLockManager.setMode(context, mode)
+                                                                    Toast.makeText(context, "Fingerprint-only lock enabled (Face disabled)", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                            AppLockMode.FACE_AND_FINGERPRINT -> {
+                                                                if (!AppLockManager.canUseFaceAndFingerprint(context)) {
+                                                                    Toast.makeText(context, "No biometric (Face/Fingerprint) enrolled in Android Settings", Toast.LENGTH_LONG).show()
+                                                                } else {
+                                                                    appLockMode = mode
+                                                                    AppLockManager.setMode(context, mode)
+                                                                    Toast.makeText(context, "Face & Fingerprint lock enabled", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                            AppLockMode.PIN, AppLockMode.PASSWORD, AppLockMode.PATTERN -> {
+                                                                pendingLockSetupMode = mode
+                                                            }
+                                                        }
+                                                    }
+                                            ) {
+                                                Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                                    Text(mode.displayName, color = if (sel) FrostedTokens.MintAccent else FrostedTokens.TextHigh, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    Text(mode.subtitle, color = FrostedTokens.TextMuted, fontSize = 9.sp, maxLines = 2)
+                                                }
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                                if (appLockMode != AppLockMode.OFF) {
+                                    SettingSwitchRow("Lock when returning from background", "Re-prompts whenever you switch back to Galaxy Agent", lockOnBg) {
+                                        lockOnBg = it
+                                        AppLockManager.setLockOnBackground(context, it)
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (appLockMode == AppLockMode.PIN || appLockMode == AppLockMode.PASSWORD || appLockMode == AppLockMode.PATTERN) {
+                                            OutlinedButton(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), onClick = { pendingLockSetupMode = appLockMode }) {
+                                                Text("Change ${appLockMode.displayName}", color = FrostedTokens.MintAccent, fontSize = 11.sp)
+                                            }
+                                        }
+                                        Button(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.MintAccent, contentColor = Color.Black),
+                                            onClick = { appUnlocked.value = false }
+                                        ) { Text("Lock Now", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+
+                            // 6) Power-User Developer Options (Locked behind Warning Dialog!)
+                            FrostedSurfaceCard(
+                                accentColor = if (devUnlocked) FrostedTokens.AmberAccent else FrostedTokens.TextMuted,
+                                lightweight = lightweightGlass,
+                                revealIndex = 0
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Developer Options", color = if (devUnlocked) FrostedTokens.AmberAccent else FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(
+                                            if (devUnlocked) "Unlocked — Wireless Debugging & power-user agent tools" else "Locked — tap Unlock to view warning & enable power tools",
+                                            color = FrostedTokens.TextMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    FrostedPill(
+                                        label = if (devUnlocked) "Lock" else "Unlock",
+                                        accent = FrostedTokens.AmberAccent,
+                                        active = devUnlocked
+                                    ) {
+                                        if (devUnlocked) {
+                                            devUnlocked = false
+                                            DeveloperOptionsManager.setUnlocked(context, false)
+                                            Toast.makeText(context, "Developer Options locked", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            showDevWarning = true
+                                        }
+                                    }
+                                }
+                                if (devUnlocked) {
+                                    val wifiAdbOn = remember(resumeTick) { DeveloperOptionsManager.isWirelessDebuggingOn(context) }
+                                    val usbAdbOn = remember(resumeTick) { DeveloperOptionsManager.isUsbDebuggingOn(context) }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FrostedStatusChip(if (wifiAdbOn) "Wireless ADB ON" else "Wireless ADB OFF", if (wifiAdbOn) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent)
+                                        FrostedStatusChip(if (usbAdbOn) "USB ADB ON" else "USB ADB OFF", if (usbAdbOn) FrostedTokens.GreenAccent else FrostedTokens.TextMuted)
+                                    }
+                                    OutlinedTextField(
+                                        value = adbHost,
+                                        onValueChange = { adbHost = it },
+                                        label = { Text("Wireless Debugging IP:Port") },
+                                        placeholder = { Text("e.g. 192.168.1.12:38421 or 127.0.0.1:5555") },
+                                        singleLine = true,
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = adbPairPort,
+                                        onValueChange = { adbPairPort = it },
+                                        label = { Text("Pairing Port (optional)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.AmberAccent, contentColor = Color.Black),
+                                            onClick = { DeveloperOptionsManager.openDeveloperSettings(context) }
+                                        ) { Text("Wireless Debug", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                        OutlinedButton(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            enabled = !isTestingAdb,
+                                            onClick = {
+                                                DeveloperOptionsManager.saveConfig(context, adbHost, adbPairPort, preferAdb, verboseCoords)
+                                                isTestingAdb = true
+                                                adbTestStatus = "Testing $adbHost..."
+                                                scope.launch {
+                                                    val (ok, msg) = DeveloperOptionsManager.testAdbTcp(adbHost)
+                                                    isTestingAdb = false
+                                                    adbTestStatus = (if (ok) "✓ " else "✗ ") + msg
+                                                    appendLog(adbTestStatus)
+                                                }
+                                            }
+                                        ) { Text(if (isTestingAdb) "Testing..." else "Test TCP", color = FrostedTokens.AmberAccent, fontSize = 11.sp) }
+                                    }
+                                    if (adbTestStatus.isNotEmpty()) {
+                                        Text(adbTestStatus, color = if (adbTestStatus.startsWith("✓")) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent, fontSize = 11.sp)
+                                    }
+                                    SettingSwitchRow("Prefer Wireless ADB Config", "Saves endpoint & flags for advanced agent shell actions", preferAdb) {
+                                        preferAdb = it; DeveloperOptionsManager.saveConfig(context, adbHost, adbPairPort, preferAdb, verboseCoords)
+                                    }
+                                    SettingSwitchRow("Verbose Node IDs & Coords", "Extra diagnostics in Activity Log during automation", verboseCoords) {
+                                        verboseCoords = it; DeveloperOptionsManager.saveConfig(context, adbHost, adbPairPort, preferAdb, verboseCoords)
+                                    }
                                 }
                             }
 
@@ -2398,6 +2769,44 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+
+            if (showDevWarning) {
+                DeveloperWarningDialog(
+                    onDismiss = { showDevWarning = false },
+                    onConfirmUnlock = {
+                        showDevWarning = false
+                        devUnlocked = true
+                        DeveloperOptionsManager.setUnlocked(context, true)
+                        Toast.makeText(context, "Developer Options unlocked", Toast.LENGTH_SHORT).show()
+                        appendLog("Unlocked power-user Developer Options")
+                    }
+                )
+            }
+
+            pendingLockSetupMode?.let { setupMode ->
+                CredentialSetupDialog(
+                    mode = setupMode,
+                    onCancel = { pendingLockSetupMode = null },
+                    onSaved = { secret ->
+                        AppLockManager.saveSecret(context, secret)
+                        AppLockManager.setMode(context, setupMode)
+                        appLockMode = setupMode
+                        pendingLockSetupMode = null
+                        Toast.makeText(context, "${setupMode.displayName} lock saved & enabled", Toast.LENGTH_SHORT).show()
+                        appendLog("Enabled ${setupMode.displayName} app lock")
+                    }
+                )
+            }
+
+            if (appLockMode != AppLockMode.OFF && !appUnlocked.value) {
+                AppLockOverlay(
+                    mode = appLockMode,
+                    activity = this@MainActivity,
+                    onUnlocked = { appUnlocked.value = true }
+                )
+            }
+        }
+        }
         }
         }
         }
