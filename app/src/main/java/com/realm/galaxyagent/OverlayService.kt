@@ -206,8 +206,9 @@ class OverlayService : Service() {
             }
         )
 
+        LiveChipNotifier.init(applicationContext)
         createNotificationChannel()
-        startForegroundCompat("Frosted glass assistant ready")
+        startForegroundCompat("Assistant ready")
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         if (canDrawOverlays(this)) {
             attachAnnotationOverlay()
@@ -451,16 +452,6 @@ class OverlayService : Service() {
                 }
                 liveButton?.text = if (st.isLiveActive) "Stop Live" else "Live"
                 wakeButton?.text = if (st.isWakeActive) "Mic ON" else "Wake"
-
-                val nowMs = System.currentTimeMillis()
-                val isTerminal = st.status == OverlayStatus.SUCCESS || st.status == OverlayStatus.ERROR || st.status == OverlayStatus.WARNING
-                if (isTerminal || st.isRunning || st.isLiveActive || st.isWakeActive) {
-                    if (isTerminal || nowMs - lastLiveNotifMs > 360L || st.message != lastLiveNotifText) {
-                        lastLiveNotifMs = nowMs
-                        lastLiveNotifText = st.message
-                        updateLiveNotification(st)
-                    }
-                }
 
                 annotationView?.setAnnotations(st.annotations)
                 if (st.annotations.isNotEmpty() && st.status != OverlayStatus.WARNING) {
@@ -888,126 +879,11 @@ class OverlayService : Service() {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Galaxy Agent Live Chip & Now Bar",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Live status chip & Now Bar progress showing what Galaxy Agent is working on"
-                setSound(null, null)
-                enableVibration(false)
-                setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+        LiveChipNotifier.ensureChannel(applicationContext)
     }
 
-    private fun shortChipLabel(text: String, status: OverlayStatus, isRunning: Boolean, isLive: Boolean, isWake: Boolean): String {
-        val stepMatch = Regex("""Step\s+(\d+(?:/\d+|/∞)?)""").find(text)
-        if (stepMatch != null) return "Step ${stepMatch.groupValues[1]}"
-        return when {
-            status == OverlayStatus.SUCCESS -> "Done ✓"
-            status == OverlayStatus.ERROR -> "Error"
-            status == OverlayStatus.WARNING -> "Needs You"
-            isLive -> "Live"
-            isRunning && text.startsWith("Game", true) -> "Game"
-            isRunning && text.startsWith("Fill:", true) -> "Typing"
-            isRunning -> "Working"
-            isWake -> "Hey Galaxy"
-            else -> "Ready"
-        }
-    }
-
-    private fun buildNotification(
-        text: String,
-        status: OverlayStatus = OverlayStatus.IDLE,
-        isRunning: Boolean = false,
-        isLive: Boolean = false,
-        isWake: Boolean = false
-    ): Notification {
-        val openPending = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, OverlayService::class.java).apply { action = ACTION_STOP_ALL },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val chipText = shortChipLabel(text, status, isRunning, isLive, isWake)
-        val accentHex = when (status) {
-            OverlayStatus.LIVE -> Color.parseColor("#00E5FF")
-            OverlayStatus.RUNNING -> Color.parseColor("#8B5CF6")
-            OverlayStatus.SUCCESS -> Color.parseColor("#00E676")
-            OverlayStatus.WARNING -> Color.parseColor("#FFD740")
-            OverlayStatus.ERROR -> Color.parseColor("#FF5252")
-            OverlayStatus.IDLE -> if (isWake) Color.parseColor("#64FFDA") else Color.parseColor("#80D8FF")
-        }
-
-        if (isRunning && runStartedAtMs == 0L) runStartedAtMs = System.currentTimeMillis()
-        if (!isRunning && !isLive) runStartedAtMs = 0L
-
-        val stepPair = Regex("""Step\s+(\d+)/(\d+)""").find(text)
-        val curStep = stepPair?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val maxStep = stepPair?.groupValues?.getOrNull(2)?.toIntOrNull()
-
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        builder
-            .setContentTitle(if (isRunning || isLive) "Galaxy Agent • $chipText" else "Galaxy Agent")
-            .setContentText(text.take(160))
-            .setSubText(chipText)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setColor(accentHex)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setCategory(if (isRunning) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setContentIntent(openPending)
-            .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(this, android.R.drawable.ic_media_pause),
-                    if (isRunning || isLive) "Stop" else "Close",
-                    stopPending
-                ).build()
-            )
-            .setStyle(Notification.BigTextStyle().bigText(text))
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setColorized(isRunning || isLive)
-        }
-        if (runStartedAtMs > 0L) {
-            builder.setWhen(runStartedAtMs).setShowWhen(true).setUsesChronometer(true)
-        }
-        if (isRunning && curStep != null && maxStep != null && maxStep > 0) {
-            builder.setProgress(maxStep, curStep.coerceIn(0, maxStep), false)
-        } else if (isRunning) {
-            builder.setProgress(100, 0, true)
-        }
-
-        // Safely invoke API 36+ Live Update / Now Bar chip promotion methods when available at runtime.
-        runCatching {
-            val m1 = builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-            m1.invoke(builder, true)
-        }
-        runCatching {
-            val m2 = builder.javaClass.getMethod("setShortCriticalText", String::class.java)
-            m2.invoke(builder, chipText)
-        }
-
-        val notif = builder.build()
-        notif.extras.putBoolean("android.requestPromotedOngoing", true)
-        notif.extras.putString("android.shortCriticalText", chipText)
-        return notif
+    private fun buildNotification(text: String): Notification {
+        return LiveChipNotifier.buildNotification(this, AgentStateBus.state.value, overrideText = text)
     }
 
     private fun startForegroundCompat(text: String) {
@@ -1020,23 +896,11 @@ class OverlayService : Service() {
     }
 
     private fun updateLiveNotification(st: AgentBusState) {
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(
-            NOTIF_ID,
-            buildNotification(
-                text = st.message,
-                status = st.status,
-                isRunning = st.isRunning,
-                isLive = st.isLiveActive,
-                isWake = st.isWakeActive
-            )
-        )
+        LiveChipNotifier.postFromBus(st, force = true)
     }
 
     private fun updateNotification(text: String) {
-        val st = AgentStateBus.state.value
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(
-            NOTIF_ID,
-            buildNotification(text, st.status, st.isRunning, st.isLiveActive, st.isWakeActive)
-        )
+        val st = AgentStateBus.state.value.copy(message = text)
+        LiveChipNotifier.postFromBus(st, force = true)
     }
 }

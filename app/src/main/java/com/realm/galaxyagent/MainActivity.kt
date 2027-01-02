@@ -41,7 +41,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -162,6 +165,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LiveChipNotifier.init(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -219,7 +223,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
     @Composable
     fun GalaxyAgentScreen(
         resumeTick: Int,
@@ -497,8 +501,8 @@ class MainActivity : ComponentActivity() {
                 return
             }
             saveSettings(showFeedback = false)
+            ensureNotifPermission()
             if (showActionPill && overlayAllowed && !busState.isOverlayActive) {
-                ensureNotifPermission()
                 OverlayService.startOverlay(context)
             }
             scope.launch {
@@ -659,27 +663,31 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             ) { innerPadding ->
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    userScrollEnabled = true,
-                    key = { tabs[it].ordinal },
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    val tab = tabs[page]
-                    val pageScroll = when (tab) {
-                        AppTab.HOME -> homeScroll
-                        AppTab.WIDGETS -> widgetsScroll
-                        AppTab.SETTINGS -> settingsScroll
-                    }
-                    Column(
+                CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = true,
+                        key = { tabs[it].ordinal },
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
-                            .verticalScroll(pageScroll)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                            .rubberBandOverscrollHorizontal()
+                    ) { page ->
+                        val tab = tabs[page]
+                        val pageScroll = when (tab) {
+                            AppTab.HOME -> homeScroll
+                            AppTab.WIDGETS -> widgetsScroll
+                            AppTab.SETTINGS -> settingsScroll
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .rubberBandOverscrollVertical()
+                                .verticalScroll(pageScroll)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                         // Shared Top Header
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -2045,6 +2053,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         Spacer(Modifier.height(24.dp))
+                    }
                     }
                 }
             }

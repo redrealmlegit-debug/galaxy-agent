@@ -50,15 +50,57 @@ data class AgentBusState(
     val isOverlayActive: Boolean = false,
     val wakeStatus: String = "Wake word off",
     val isWakeActive: Boolean = false,
-    val annotations: List<ScreenAnnotation> = emptyList()
+    val annotations: List<ScreenAnnotation> = emptyList(),
+    val activeGoal: String = "",
+    val taskStartMs: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val currentStep: Int = 0,
+    val maxSteps: Int = 0,
+    val stepsLog: List<String> = emptyList()
 )
 
-/** Shared live state between MainActivity, AgentExecutor, WakeWordManager, and OverlayService. */
+/** Shared live state between MainActivity, AgentExecutor, WakeWordManager, OverlayService, and LiveChipNotifier. */
 object AgentStateBus {
     private val _state = MutableStateFlow(AgentBusState())
     val state: StateFlow<AgentBusState> = _state.asStateFlow()
 
     val stopFlag = AtomicBoolean(false)
+
+    fun beginTask(goal: String, maxSteps: Int) {
+        val now = System.currentTimeMillis()
+        val cur = _state.value
+        val next = cur.copy(
+            status = OverlayStatus.RUNNING,
+            message = "Starting: $goal",
+            isRunning = true,
+            activeGoal = goal,
+            taskStartMs = now,
+            elapsedMs = 0L,
+            currentStep = 0,
+            maxSteps = maxSteps,
+            stepsLog = listOf("0.0s • Started")
+        )
+        _state.value = next
+        LiveChipNotifier.postFromBus(next, force = true)
+    }
+
+    fun recordStep(step: Int, maxSteps: Int, detail: String) {
+        val cur = _state.value
+        val elapsed = if (cur.taskStartMs > 0L) (System.currentTimeMillis() - cur.taskStartMs).coerceAtLeast(0L) else 0L
+        val line = "${LiveChipNotifier.formatDuration(elapsed)} • $detail"
+        val nextLog = (cur.stepsLog + line).takeLast(12)
+        val next = cur.copy(
+            status = OverlayStatus.RUNNING,
+            message = detail,
+            isRunning = true,
+            elapsedMs = elapsed,
+            currentStep = step,
+            maxSteps = maxSteps,
+            stepsLog = nextLog
+        )
+        _state.value = next
+        LiveChipNotifier.postFromBus(next, force = true)
+    }
 
     fun update(
         status: OverlayStatus? = null,
@@ -70,15 +112,35 @@ object AgentStateBus {
         isWakeActive: Boolean? = null
     ) {
         val cur = _state.value
-        _state.value = cur.copy(
+        val resolvedRunning = isRunning ?: cur.isRunning
+        val resolvedElapsed = if (cur.taskStartMs > 0L && cur.isRunning) {
+            (System.currentTimeMillis() - cur.taskStartMs).coerceAtLeast(0L)
+        } else {
+            cur.elapsedMs
+        }
+        val nextLog = if (!message.isNullOrBlank() && message != cur.message && (cur.isRunning || resolvedRunning)) {
+            val line = "${LiveChipNotifier.formatDuration(resolvedElapsed)} • ${message.take(72)}"
+            (cur.stepsLog + line).takeLast(12)
+        } else {
+            cur.stepsLog
+        }
+        val next = cur.copy(
             status = status ?: cur.status,
             message = message ?: cur.message,
-            isRunning = isRunning ?: cur.isRunning,
+            isRunning = resolvedRunning,
             isLiveActive = isLiveActive ?: cur.isLiveActive,
             isOverlayActive = isOverlayActive ?: cur.isOverlayActive,
             wakeStatus = wakeStatus ?: cur.wakeStatus,
-            isWakeActive = isWakeActive ?: cur.isWakeActive
+            isWakeActive = isWakeActive ?: cur.isWakeActive,
+            elapsedMs = resolvedElapsed,
+            stepsLog = nextLog
         )
+        _state.value = next
+        if (next.isRunning || next.isLiveActive || next.isWakeActive ||
+            next.status == OverlayStatus.SUCCESS || next.status == OverlayStatus.ERROR || next.status == OverlayStatus.WARNING
+        ) {
+            LiveChipNotifier.postFromBus(next, force = (status != null || isRunning == false))
+        }
     }
 
     fun setAnnotations(items: List<ScreenAnnotation>) {
@@ -141,7 +203,7 @@ class AgentExecutor(
             return ExecutionResult(false, "Execution locked: another command is already running")
         }
         AgentStateBus.clearStop()
-        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Starting: $command", isRunning = true)
+        AgentStateBus.beginTask(command, if (unlimitedSteps) 0 else MAX_STEPS)
 
         try {
             val directMemory = parseDirectMemoryCommand(command)
@@ -488,9 +550,10 @@ class AgentExecutor(
                     }
 
                     val stepLabel = if (batch.size > 1) "Step $step.${idx + 1}: $kind" else "Step $step: $kind"
-                    AgentStateBus.update(
-                        status = OverlayStatus.RUNNING,
-                        message = "$stepLabel${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
+                    AgentStateBus.recordStep(
+                        step = step,
+                        maxSteps = if (unlimitedSteps) 0 else MAX_STEPS,
+                        detail = "$stepLabel${if (parsed.target.isNotBlank()) " ${parsed.target}" else ""}"
                     )
                     val stepRes = executeAction(parsed, onLog)
                     val coordTag = if (parsed.x > 0f) "@${parsed.x.toInt()},${parsed.y.toInt()}" else ""
@@ -1099,31 +1162,61 @@ class AgentExecutor(
             "draw_sketch", "sketch", "draw_pokemon" -> {
                 ensureOverlayForDrawing()
                 val subject = action.text.ifBlank { action.target.ifBlank { action.reason } }.trim()
-                // 1) Full 1,025-Pokémon Pokédex (official artwork cached on disk, type-matched glow!).
-                if (kind == "draw_pokemon" || PokedexHelper.looksLikePokemonRequest(subject)) {
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading Pokédex: $subject...")
-                    val entry = PokedexHelper.fetchPokemon(context, subject)
-                    if (entry != null) {
+                val lowerSubj = subject.lowercase()
+                val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ") ||
+                    lowerSubj in setOf("square", "rectangle", "diamond", "pokeball", "poke ball")
+
+                if (!wantsVectorOnly) {
+                    // 1) Full 1,025-Pokémon Pokédex (Gen 1 #0001 -> Gen 9 #1025, official artwork cached on disk!).
+                    if (kind == "draw_pokemon" || PokedexHelper.isKnownPokemon(context, subject)) {
+                        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading Pokédex: $subject...")
+                        val entry = PokedexHelper.fetchPokemon(context, subject)
+                        if (entry != null) {
+                            AgentStateBus.setAnnotations(
+                                listOf(
+                                    ScreenAnnotation(
+                                        kind = AnnotationKind.IMAGE,
+                                        x1 = 500f,
+                                        y1 = 450f,
+                                        label = entry.badgeTitle,
+                                        subLabel = entry.typesLabel,
+                                        colorHex = entry.colorHex,
+                                        normalized = true,
+                                        bitmap = entry.bitmap
+                                    )
+                                )
+                            )
+                            val msg = "Drew ${entry.badgeTitle} (${entry.typesLabel})"
+                            onLog("Success: $msg")
+                            return ExecutionResult(true, msg)
+                        }
+                    }
+
+                    // 2) Universal picture finder for EVERYTHING else (animals, cars, landmarks, heroes, food, anime, objects!).
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Finding picture: $subject...")
+                    val img = ImageFinderHelper.fetchImage(context, subject)
+                    if (img != null) {
                         AgentStateBus.setAnnotations(
                             listOf(
                                 ScreenAnnotation(
                                     kind = AnnotationKind.IMAGE,
                                     x1 = 500f,
                                     y1 = 450f,
-                                    label = entry.badgeTitle,
-                                    subLabel = entry.typesLabel,
-                                    colorHex = entry.colorHex,
+                                    label = img.title,
+                                    subLabel = img.subtitle,
+                                    colorHex = img.accentColor,
                                     normalized = true,
-                                    bitmap = entry.bitmap
+                                    bitmap = img.bitmap
                                 )
                             )
                         )
-                        val msg = "Drew ${entry.badgeTitle} (${entry.typesLabel})"
+                        val msg = "Showed ${img.title} on screen"
                         onLog("Success: $msg")
                         return ExecutionResult(true, msg)
                     }
                 }
-                // 2) Built-in smooth Bézier offline vector presets (cat, horse, dog, pikachu, pokeball, etc.).
+
+                // 3) Built-in smooth Bézier offline vector presets (cat, horse, dog, pikachu, pokeball, etc.).
                 val preset = SketchPresets.byName(subject)
                 if (preset != null) {
                     AgentStateBus.setAnnotations(
@@ -1143,7 +1236,7 @@ class AgentExecutor(
                     onLog("Success: $msg")
                     ExecutionResult(true, msg)
                 } else {
-                    // 3) AI-generated vector sketch with 1 auto-retry if fewer than 3 valid strokes return.
+                    // 4) AI-generated vector sketch with 1 auto-retry if fewer than 3 valid strokes return.
                     AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Drawing $subject...")
                     var best: Pair<List<List<Pair<Float, Float>>>, Int>? = null
                     var lastErr: String? = null
@@ -1178,7 +1271,7 @@ class AgentExecutor(
                         onLog("Success: $msg")
                         ExecutionResult(true, msg)
                     } else {
-                        val err = "Could not sketch \"$subject\": ${lastErr ?: "check AI API key in Settings"}"
+                        val err = "Could not draw \"$subject\": ${lastErr ?: "no image found — check internet or AI API key"}"
                         onLog("Error: $err")
                         ExecutionResult(false, err)
                     }
@@ -1762,7 +1855,7 @@ class AgentExecutor(
 
     private fun parseDirectDrawCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
-        val m = Regex("""(?i)^draw\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+(?:the\s+)?screen)?$""").matchEntire(cleaned)
+        val m = Regex("""(?i)^(?:draw|paint|show\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:pic|picture|photo|image)\s+of)\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+(?:the\s+)?screen)?$""").matchEntire(cleaned)
             ?: return null
         val content = m.groupValues[1].trim()
         val lower = content.lowercase()

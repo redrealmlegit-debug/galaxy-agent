@@ -129,7 +129,7 @@ adb shell am broadcast \
 - `"open YouTube Morphe"` → punctuation-insensitive fuzzy matching launches `app.morphe.android.youtube` directly (never jumps to Play Store).
 - `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or One UI App Drawer Search bar below (never opens Play Store).
 - `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts the stopwatch or timer (never searches Google).
-- `"draw 400 + 200 on the screen"` / `"draw a horse"` / `"draw a cat"` → smooth Bézier stroke-by-stroke vector sketches (`horse`, `dog`, `cat`, `car`, `bird`, `rocket`, `tree`, `butterfly`, `house`, `smiley`, `sun`, `fish`, `flower` + AI line art) and bold glowing math cards directly on screen.
+- `"draw bidoof"` / `"draw taj mahal"` / `"draw ferrari"` / `"draw a horse"` → matches **all 1,025 Pokémon (Gen 1–9)** via PokéAPI official artwork (even without saying "Pokémon"), or fetches crisp real pictures for almost anything else via Wikipedia (zero API key, disk-cached with vibrant glowing card borders). Say `"sketch cat"` / `"draw pokeball"` for smooth Bézier vector outlines, or `"draw 400 + 200 on the screen"` for glowing math cards.
 - `"point at the download button"` → prefers an animated glowing **box** around the target.
 - `"show BDTS on the map"` → understands Indian railway codes & slangs (`BDTS` → Bandra Terminus, `NDB` → Nandurbar, `NK`/`NSK` → Nashik, `CSMT`, `LTT`, etc.) and launches Google Maps directly.
 - `"nashik to ndb distance"` → asks your configured AI API first and displays the answer; falls back to Google Search with an animated box around the answer area.
@@ -140,7 +140,8 @@ adb shell am broadcast \
 - `"set continuous alarms from 4 am to 10 am with an interval of 5 minutes, repeating every day"` → creates all daily alarms automatically via Clock.
 - `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
 - **Voice, Hindi & Wispr Flow**: pick **English (IN)**, **Hindi (हिन्दी)**, or **Auto** in **Settings**, or launch **Wispr Flow** (`com.wispr.flowapp`).
-- **Fluid Dock, Real-Time Blur & Expressive Tonal Themes**: swipe effortlessly across `Home` | `Widgets` | `Settings` with a kept-alive `HorizontalPager` and GPU-accelerated floating dock; pick **Dynamic Tonal** (wallpaper-derived Android 12+), **Aurora Cyan**, **Pixel Lavender**, **Sage Mint**, or **Warm Coral** plus **Glass Blur** (`Off` / `Soft` / `Deep`) in **Settings**.
+- **One UI Live Chip & Now Bar**: works even when the floating pill is OFF — displays live step progress (`3/60 • 4s`), active goal, expanded timestamped activity trail, and exact elapsed duration (live while running, frozen on completion).
+- **Fluid Dock, Overscroll Bounce & Expressive Tonal Themes**: swipe effortlessly across `Home` | `Widgets` | `Settings` with a kept-alive `HorizontalPager`, GPU-accelerated floating dock, and silky rubber-band overscroll bounce on vertical and horizontal edges; pick **Dynamic Tonal** (wallpaper-derived Android 12+), **Aurora Cyan**, **Pixel Lavender**, **Sage Mint**, or **Warm Coral** plus **Glass Blur** (`Off` / `Soft` / `Deep`) in **Settings**.
 - **AI Custom Widgets**: describe a style & apps in plain English inside **Widgets** — renders multi-layered ambient glow orbs, specular glass sheen, and shortcuts integrated with **Google Apps** & **Samsung Apps**.
 
 ---

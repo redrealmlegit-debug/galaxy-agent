@@ -76,16 +76,84 @@ object PokedexHelper {
         "pokeball", "poke ball"
     )
 
+    private const val ALL_NAMES_URL = "https://pokeapi.co/api/v2/pokemon?limit=1025"
+    @Volatile
+    private var allPokemonNames: Set<String> = emptySet()
+
     fun looksLikePokemonRequest(raw: String): Boolean {
         val k = raw.lowercase(Locale.US).trim()
         if (k.contains("pokemon") || k.contains("pokémon") || k.contains("pokedex") || k.contains("pokédex")) return true
-        if (Regex("""(?i)^#?\d{1,4}$""").matches(k)) return false // Don't treat bare numbers as Pokémon
+        if (Regex("""(?i)^#?\d{1,4}$""").matches(k)) return false
+        val slug = extractPokemonSlug(raw)
+        if (slug.isNotEmpty() && allPokemonNames.contains(slug)) return true
         return POPULAR_POKEMON.any { Regex("""\b${Regex.escape(it)}\b""").containsMatchIn(k) }
+    }
+
+    /** Loads & caches the complete list of all 1,025 Pokémon names (Gen 1–9) once. */
+    suspend fun ensureAllNamesLoaded(context: Context): Set<String> = withContext(Dispatchers.IO) {
+        if (allPokemonNames.size >= 900) return@withContext allPokemonNames
+        val dir = File(context.cacheDir, "pokedex").apply { mkdirs() }
+        val file = File(dir, "all_names.json")
+        if (file.exists()) {
+            val loaded = runCatching {
+                val arr = JSONObject(file.readText()).optJSONArray("results")
+                val set = mutableSetOf<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optJSONObject(i)?.optString("name", "")?.lowercase(Locale.US).orEmpty()
+                        if (n.isNotEmpty()) set.add(n)
+                    }
+                }
+                set
+            }.getOrDefault(emptySet())
+            if (loaded.size >= 900) {
+                allPokemonNames = loaded
+                return@withContext loaded
+            }
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(ALL_NAMES_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 9000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "GalaxyAgent-Android")
+            }
+            if (conn.responseCode in 200..299) {
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONObject(raw).optJSONArray("results")
+                val set = mutableSetOf<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optJSONObject(i)?.optString("name", "")?.lowercase(Locale.US).orEmpty()
+                        if (n.isNotEmpty()) set.add(n)
+                    }
+                }
+                if (set.isNotEmpty()) {
+                    file.writeText(raw)
+                    allPokemonNames = set
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to cache full 1,025 Pokédex index: ${e.message}")
+        } finally {
+            conn?.disconnect()
+        }
+        allPokemonNames
+    }
+
+    /** Returns true if the query matches ANY of the 1,025 Pokémon (Gen 1–9). */
+    suspend fun isKnownPokemon(context: Context, raw: String): Boolean {
+        if (looksLikePokemonRequest(raw)) return true
+        val slug = extractPokemonSlug(raw)
+        if (slug.length < 3) return false
+        val names = ensureAllNamesLoaded(context)
+        return names.contains(slug)
     }
 
     fun extractPokemonSlug(raw: String): String {
         val cleaned = raw.trim()
-            .replace(Regex("""(?i)\b(?:draw|sketch|show|paint|picture of|image of|pokemon|pokémon|pokedex|pokédex|a|an|the|me|on|screen|please)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:draw|sketch|show|paint|picture of|image of|pic of|pokemon|pokémon|pokedex|pokédex|a|an|the|me|on|screen|please)\b"""), " ")
             .replace(Regex("""[#]"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()

@@ -29,18 +29,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 /** Expressive tonal palettes blended seamlessly into pitch-black AMOLED frosted glass. */
 enum class ExpressivePalette(val displayName: String) {
@@ -457,4 +465,105 @@ fun FrostedStatusChip(label: String, color: Color) {
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
         )
     }
+}
+
+/**
+ * Silky ColorOS-style rubber-band bounce when scrolling past the top or bottom edge.
+ * Pure GPU translationY via graphicsLayer so scrolling stays 120fps with zero layout thrash.
+ */
+fun Modifier.rubberBandOverscrollVertical(maxPullPx: Float = 165f): Modifier = composed {
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val bounceSpring = remember { spring<Float>(dampingRatio = 0.50f, stiffness = 360f) }
+    val connection = remember(maxPullPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val cur = offset.value
+                if (cur != 0f && source == NestedScrollSource.UserInput) {
+                    val pullingBack = (cur > 0f && available.y < 0f) || (cur < 0f && available.y > 0f)
+                    if (pullingBack) {
+                        val next = if (cur > 0f) (cur + available.y).coerceAtLeast(0f) else (cur + available.y).coerceAtMost(0f)
+                        scope.launch { offset.snapTo(next) }
+                        return Offset(0f, next - cur)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    val cur = offset.value
+                    val resistance = 0.36f * (1f - (abs(cur) / maxPullPx).coerceIn(0f, 0.92f))
+                    val target = (cur + available.y * resistance).coerceIn(-maxPullPx, maxPullPx)
+                    scope.launch { offset.snapTo(target) }
+                    return available
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (abs(available.y) > 250f && offset.value == 0f) {
+                    val kick = (available.y * 0.032f).coerceIn(-maxPullPx * 0.55f, maxPullPx * 0.55f)
+                    offset.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f))
+                }
+                if (offset.value != 0f) {
+                    offset.animateTo(0f, bounceSpring)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    this
+        .nestedScroll(connection)
+        .graphicsLayer { translationY = offset.value }
+}
+
+/**
+ * Silky ColorOS-style rubber-band bounce for horizontal edge overscroll (e.g. HorizontalPager).
+ */
+fun Modifier.rubberBandOverscrollHorizontal(maxPullPx: Float = 110f): Modifier = composed {
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val bounceSpring = remember { spring<Float>(dampingRatio = 0.52f, stiffness = 390f) }
+    val connection = remember(maxPullPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val cur = offset.value
+                if (cur != 0f && source == NestedScrollSource.UserInput) {
+                    val pullingBack = (cur > 0f && available.x < 0f) || (cur < 0f && available.x > 0f)
+                    if (pullingBack) {
+                        val next = if (cur > 0f) (cur + available.x).coerceAtLeast(0f) else (cur + available.x).coerceAtMost(0f)
+                        scope.launch { offset.snapTo(next) }
+                        return Offset(next - cur, 0f)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.x != 0f) {
+                    val cur = offset.value
+                    val resistance = 0.32f * (1f - (abs(cur) / maxPullPx).coerceIn(0f, 0.92f))
+                    val target = (cur + available.x * resistance).coerceIn(-maxPullPx, maxPullPx)
+                    scope.launch { offset.snapTo(target) }
+                    return available
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (abs(available.x) > 250f && offset.value == 0f) {
+                    val kick = (available.x * 0.028f).coerceIn(-maxPullPx * 0.55f, maxPullPx * 0.55f)
+                    offset.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f))
+                }
+                if (offset.value != 0f) {
+                    offset.animateTo(0f, bounceSpring)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    this
+        .nestedScroll(connection)
+        .graphicsLayer { translationX = offset.value }
 }
