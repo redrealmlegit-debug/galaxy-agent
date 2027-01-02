@@ -118,36 +118,59 @@ object ImageFinderHelper {
             if (cached != null) return@withContext cached
         }
 
-        // Gather candidates & review them for accuracy BEFORE returning!
+        // Gather candidates quickly: return IMMEDIATELY on a strong exact Wikipedia Summary hit!
         val candidates = mutableListOf<ResolvedMeta>()
+        if (!hint.preferLogo && !hint.preferDiagram) {
+            trySummaryEndpoint(clean, targetWidth, preferDiagram = false)?.let { sum ->
+                if (scoreCandidate(sum, clean, hint) >= 16) {
+                    return@withContext finalizeImage(sum, targetRes, metaFile, imgFile)
+                }
+                candidates.add(sum)
+            }
+        }
         if (hint.preferLogo) {
-            candidates.addAll(searchCommonsCandidates("$clean", targetWidth, preferLogo = true, preferDiagram = true))
-            candidates.addAll(searchCommonsCandidates("$clean vector", targetWidth, preferLogo = true, preferDiagram = true))
-            searchWikiCandidates(clean, targetWidth, preferDiagram = true).let { candidates.addAll(it) }
+            candidates.addAll(searchCommonsCandidates(clean, targetWidth, preferLogo = true, preferDiagram = true))
+            if (candidates.isEmpty()) {
+                candidates.addAll(searchWikiCandidates(clean, targetWidth, preferDiagram = true))
+            }
         } else if (hint.preferDiagram) {
-            trySummaryEndpoint(clean.replace(Regex("""(?i)\bchemical structure\b"""), "").trim(), targetWidth, preferDiagram = true)?.let { candidates.add(it) }
-            candidates.addAll(searchCommonsCandidates("$clean skeletal", targetWidth, preferLogo = false, preferDiagram = true))
-            candidates.addAll(searchCommonsCandidates(clean, targetWidth, preferLogo = false, preferDiagram = true))
-            candidates.addAll(searchWikiCandidates(clean, targetWidth, preferDiagram = true))
+            val bare = clean.replace(Regex("""(?i)\bchemical structure\b"""), "").trim()
+            trySummaryEndpoint(bare, targetWidth, preferDiagram = true)?.let { sum ->
+                if (scoreCandidate(sum, bare, hint) >= 24) {
+                    return@withContext finalizeImage(sum, targetRes, metaFile, imgFile)
+                }
+                candidates.add(sum)
+            }
+            candidates.addAll(searchCommonsCandidates(bare, targetWidth, preferLogo = false, preferDiagram = true))
+            if (candidates.isEmpty()) {
+                candidates.addAll(searchWikiCandidates(bare, targetWidth, preferDiagram = true))
+            }
         } else {
-            trySummaryEndpoint(clean, targetWidth, preferDiagram = false)?.let { candidates.add(it) }
             candidates.addAll(searchWikiCandidates(clean, targetWidth, preferDiagram = false))
             if (candidates.isEmpty()) {
                 candidates.addAll(searchCommonsCandidates(clean, targetWidth, preferLogo = false, preferDiagram = false))
             }
         }
 
-        // Review & pick highest-scoring candidate matching the query intent!
+        // Review & pick highest-scoring candidate matching the exact query intent!
         val best = candidates
             .distinctBy { it.imageUrl }
             .maxByOrNull { scoreCandidate(it, clean, hint) }
             ?.takeIf { scoreCandidate(it, clean, hint) > -20 }
             ?: return@withContext null
 
-        val bytes = downloadBytes(best.imageUrl) ?: return@withContext null
-        // Cap decode to keep memory safe on 4K/8K selections while staying razor-sharp.
-        val safeDecodeCap = targetRes.maxDimPx.coerceAtMost(2400)
-        val bmp = decodeScaledBitmap(bytes, maxDim = safeDecodeCap) ?: return@withContext null
+        finalizeImage(best, targetRes, metaFile, imgFile)
+    }
+
+    private fun finalizeImage(
+        best: ResolvedMeta,
+        targetRes: ImageResolution,
+        metaFile: File,
+        imgFile: File
+    ): FoundImage? {
+        val bytes = downloadBytes(best.imageUrl) ?: return null
+        val safeDecodeCap = targetRes.maxDimPx.coerceAtMost(2048)
+        val bmp = decodeScaledBitmap(bytes, maxDim = safeDecodeCap) ?: return null
         val accent = extractVibrantColor(bmp)
 
         runCatching {
@@ -160,7 +183,7 @@ object ImageFinderHelper {
             metaFile.writeText(out.toString())
             imgFile.writeBytes(bytes)
         }
-        FoundImage(best.title, best.subtitle, accent, bmp, best.sourceUrl, best.isDiagram)
+        return FoundImage(best.title, best.subtitle, accent, bmp, best.sourceUrl, best.isDiagram)
     }
 
     /** Fetches an ordered generation series (e.g. Samsung Galaxy S1 -> S26 Ultra) in parallel. */
@@ -183,23 +206,37 @@ object ImageFinderHelper {
     )
 
     private fun scoreCandidate(c: ResolvedMeta, query: String, hint: UniversalLibrary.SearchHint): Int {
-        val hay = "${c.title} ${c.subtitle} ${c.fileOrDesc} ${c.imageUrl}".lowercase(Locale.US)
-        val tokens = query.lowercase(Locale.US)
-            .split(Regex("""\s+"""))
-            .filter { it.length >= 2 && it !in setOf("logo", "structure", "chemical", "the", "of") }
+        val titleL = c.title.lowercase(Locale.US)
+        val fileL = c.fileOrDesc.lowercase(Locale.US)
+        val hay = "$titleL ${c.subtitle.lowercase(Locale.US)} $fileL ${c.imageUrl.lowercase(Locale.US)}"
+        val cleanQ = query.lowercase(Locale.US)
+            .replace(Regex("""\b(?:logo|structure|chemical|the|of)\b"""), "")
+            .replace(Regex("""\s+"""), " ").trim()
+        val tokens = cleanQ.split(Regex("""\s+""")).filter { it.length >= 2 }
         var score = 0
+        if (titleL == cleanQ) score += 60
         for (t in tokens) {
-            if (c.title.lowercase(Locale.US).contains(t)) score += 18
+            if (titleL.contains(t)) score += 18
             if (hay.contains(t)) score += 8
         }
         // Anti-hallucination / review guards!
         if (hint.preferLogo) {
             if (hay.contains("logo") || hay.contains("wordmark") || hay.contains("icon") || hay.contains(".svg")) score += 45
-            if (hay.contains("portrait") || hay.contains("headshot") || hay.contains("202") && hay.contains("person") || hay.contains("speaking") || hay.contains("interview")) score -= 60
+            if (hay.contains("portrait") || hay.contains("headshot") || hay.contains("speaking") || hay.contains("interview")) score -= 65
         }
         if (hint.preferDiagram && !hint.preferLogo) {
-            if (hay.contains(".svg") || hay.contains("skeletal") || hay.contains("structure") || hay.contains("formula") || hay.contains("molecule")) score += 50
-            if (hay.contains("chemist") || hay.contains("professor") || hay.contains("portrait") || hay.contains("photo of") || hay.contains("person") || hay.contains("laboratory")) score -= 70
+            if (hay.contains(".svg") || hay.contains("skeletal") || hay.contains("structure") || hay.contains("formula")) score += 45
+            if (hay.contains("chemist") || hay.contains("professor") || hay.contains("portrait") || hay.contains("laboratory")) score -= 80
+            // Reject compound derivatives that merely CONTAIN the target molecule (e.g. nitrobenzene when asking for benzene)!
+            if (tokens.size == 1 && tokens[0].length >= 4) {
+                val word = tokens[0]
+                if (Regex("""[a-z]{3,}$word|$word[a-z]{3,}|derivative|substituted|oxide|chloride|bromide|acid""").containsMatchIn(fileL)) {
+                    score -= 75
+                }
+                if (titleL != word && Regex("""$word\w+|\w+$word""").containsMatchIn(titleL)) {
+                    score -= 70
+                }
+            }
         }
         if (!hint.preferLogo && !hint.preferDiagram && hay.contains("flag_of_")) score -= 50
         if (c.imageUrl.lowercase(Locale.US).contains(".png")) score += 4
@@ -215,8 +252,8 @@ object ImageFinderHelper {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("$SUMMARY_BASE$encoded").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 4500
+                readTimeout = 5500
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
             }
@@ -243,14 +280,14 @@ object ImageFinderHelper {
 
     private fun searchWikiCandidates(query: String, targetWidth: Int, preferDiagram: Boolean): List<ResolvedMeta> {
         val enc = URLEncoder.encode(query, "UTF-8")
-        val thumbPx = targetWidth.coerceIn(320, 1600)
-        val url = "$SEARCH_BASE?action=query&generator=search&gsrsearch=$enc&gsrlimit=6&prop=pageimages|description|info&inprop=url&pithumbsize=$thumbPx&piprop=thumbnail&format=json"
+        val thumbPx = targetWidth.coerceIn(320, 1280)
+        val url = "$SEARCH_BASE?action=query&generator=search&gsrsearch=$enc&gsrlimit=5&prop=pageimages|description|info&inprop=url&pithumbsize=$thumbPx&piprop=thumbnail&format=json"
         var conn: HttpURLConnection? = null
         val out = mutableListOf<ResolvedMeta>()
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 9000
-                readTimeout = 9000
+                connectTimeout = 4500
+                readTimeout = 6000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
             }
@@ -285,15 +322,14 @@ object ImageFinderHelper {
         preferDiagram: Boolean
     ): List<ResolvedMeta> {
         val enc = URLEncoder.encode(query, "UTF-8")
-        val thumbPx = targetWidth.coerceIn(360, 1600)
-        // Note: NO "filetype:bitmap" restriction so rendered SVG PNG thumbnails (Benzene, logos!) appear!
-        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=8&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=$thumbPx&format=json"
+        val thumbPx = targetWidth.coerceIn(360, 1280)
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=6&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=$thumbPx&format=json"
         var conn: HttpURLConnection? = null
         val out = mutableListOf<ResolvedMeta>()
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 9000
-                readTimeout = 9000
+                connectTimeout = 4500
+                readTimeout = 6000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
             }
@@ -307,7 +343,6 @@ object ImageFinderHelper {
                 val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
                 val mime = info.optString("mime", "").lowercase(Locale.US)
                 if (!mime.startsWith("image/") || mime.contains("tiff") || mime.contains("pdf")) continue
-                // Always prefer thumburl (gives rendered PNG even for SVG source files!).
                 val thumb = info.optString("thumburl", "").takeIf { isUsableImageUrl(it) }
                     ?: info.optString("url", "").takeIf { isUsableImageUrl(it) }
                     ?: continue
@@ -344,13 +379,12 @@ object ImageFinderHelper {
         }
     }
 
-    /** Picks rendered PNG thumb for SVG originals (so Android BitmapFactory always decodes cleanly!). */
+    /** Picks rendered PNG thumb (fast download!) unless user explicitly requested 2K/4K/8K. */
     private fun pickBestThumb(orig: String, thumb: String, targetWidth: Int): String? {
         if (orig.lowercase(Locale.US).endsWith(".svg")) {
-            if (isUsableImageUrl(thumb)) return scaleThumbWidth(thumb, targetWidth)
-            return null
+            return if (isUsableImageUrl(thumb)) scaleThumbWidth(thumb, targetWidth.coerceAtMost(1024)) else null
         }
-        if (isUsableImageUrl(thumb) && targetWidth <= 1280) return scaleThumbWidth(thumb, targetWidth)
+        if (isUsableImageUrl(thumb) && targetWidth <= 1920) return scaleThumbWidth(thumb, targetWidth.coerceAtMost(1024))
         if (isUsableImageUrl(orig)) return orig
         if (isUsableImageUrl(thumb)) return scaleThumbWidth(thumb, targetWidth)
         return null
@@ -379,8 +413,8 @@ object ImageFinderHelper {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 9000
-                readTimeout = 13000
+                connectTimeout = 5000
+                readTimeout = 7000
                 setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
             }
             if (conn.responseCode !in 200..299) return null

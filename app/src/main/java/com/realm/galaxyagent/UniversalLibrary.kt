@@ -351,6 +351,103 @@ object UniversalLibrary {
         }
     }
 
+    /**
+     * Exact textbook 2D chemical structural formulas (0ms, offline, zero wrong derivatives!).
+     * Fixes "draw benzene" showing nitrobenzene/chlorobenzene/random guys!
+     */
+    fun buildMoleculeSpec(rawQuery: String): ShapeRenderSpec? {
+        val l = rawQuery.lowercase(Locale.US)
+            .replace(Regex("""\b(?:draw|show|paint|display|molecule|structure|chemical|formula|diagram|of|a|an|the|me|please|on|screen)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val cx = 500f
+        val cy = 490f
+        return when (l) {
+            "benzene", "c6h6", "benzene ring" -> {
+                // Classic textbook Benzene: regular hexagon + 3 Kekulé alternating double bonds + aromatic inner ring!
+                val r = 285f
+                val outer = regularPoly(cx, cy, r, 6, -90.0)
+                val innerCircle = circlePoly(cx, cy, r * 0.56f, 52)
+                val d1 = doubleBondSegment(outer[0], outer[1], cx, cy, 0.80f)
+                val d2 = doubleBondSegment(outer[2], outer[3], cx, cy, 0.80f)
+                val d3 = doubleBondSegment(outer[4], outer[5], cx, cy, 0.80f)
+                ShapeRenderSpec("Benzene (C₆H₆)", "Aromatic 6-Carbon Ring", listOf(outer, innerCircle, d1, d2, d3), Color.parseColor("#00E5FF"))
+            }
+            "cyclohexane", "c6h12" -> {
+                val outer = regularPoly(cx, cy, 290f, 6, -90.0)
+                ShapeRenderSpec("Cyclohexane (C₆H₁₂)", "Saturated 6-Carbon Ring", listOf(outer), Color.parseColor("#2DD4BF"))
+            }
+            "toluene", "c7h8", "methylbenzene" -> {
+                val r = 250f
+                val outer = regularPoly(cx, cy + 40f, r, 6, -90.0)
+                val innerCircle = circlePoly(cx, cy + 40f, r * 0.56f, 48)
+                val methylStem = listOf(outer[0], outer[0].first to (outer[0].second - 165f))
+                ShapeRenderSpec("Toluene (C₆H₅CH₃)", "Methylbenzene Ring", listOf(outer, innerCircle, methylStem), Color.parseColor("#38BDF8"))
+            }
+            "phenol", "c6h5oh" -> {
+                val r = 245f
+                val outer = regularPoly(cx, cy + 40f, r, 6, -90.0)
+                val innerCircle = circlePoly(cx, cy + 40f, r * 0.56f, 48)
+                val ohStem = listOf(outer[0], outer[0].first to (outer[0].second - 160f))
+                val oCircle = circlePoly(outer[0].first, outer[0].second - 195f, 36f, 24)
+                ShapeRenderSpec("Phenol (C₆H₅OH)", "Hydroxybenzene", listOf(outer, innerCircle, ohStem, oCircle), Color.parseColor("#F472B6"))
+            }
+            "naphthalene", "c10h8" -> {
+                val r = 195f
+                val dx = (r * cos(PI / 6.0)).toFloat()
+                val leftRing = regularPoly(cx - dx, cy, r, 6, -90.0)
+                val rightRing = regularPoly(cx + dx, cy, r, 6, -90.0)
+                val lc = circlePoly(cx - dx, cy, r * 0.55f, 40)
+                val rc = circlePoly(cx + dx, cy, r * 0.55f, 40)
+                ShapeRenderSpec("Naphthalene (C₁₀H₈)", "Fused Double Aromatic Ring", listOf(leftRing, rightRing, lc, rc), Color.parseColor("#A78BFA"))
+            }
+            "water", "h2o" -> {
+                val o = circlePoly(cx, cy - 55f, 82f, 36)
+                val h1 = circlePoly(cx - 210f, cy + 125f, 52f, 28)
+                val h2 = circlePoly(cx + 210f, cy + 125f, 52f, 28)
+                val b1 = listOf((cx - 58f) to (cy + 3f), (cx - 172f) to (cy + 92f))
+                val b2 = listOf((cx + 58f) to (cy + 3f), (cx + 172f) to (cy + 92f))
+                ShapeRenderSpec("Water (H₂O)", "Bent • 104.5° Bond Angle", listOf(o, h1, h2, b1, b2), Color.parseColor("#38BDF8"))
+            }
+            "co2", "carbon dioxide" -> {
+                val c = circlePoly(cx, cy, 72f, 32)
+                val o1 = circlePoly(cx - 270f, cy, 76f, 32)
+                val o2 = circlePoly(cx + 270f, cy, 76f, 32)
+                val l1a = listOf((cx - 194f) to (cy - 18f), (cx - 72f) to (cy - 18f))
+                val l1b = listOf((cx - 194f) to (cy + 18f), (cx - 72f) to (cy + 18f))
+                val l2a = listOf((cx + 72f) to (cy - 18f), (cx + 194f) to (cy - 18f))
+                val l2b = listOf((cx + 72f) to (cy + 18f), (cx + 194f) to (cy + 18f))
+                ShapeRenderSpec("Carbon Dioxide (CO₂)", "Linear • 180° • O=C=O", listOf(c, o1, o2, l1a, l1b, l2a, l2b), Color.parseColor("#64FFDA"))
+            }
+            "methane", "ch4" -> {
+                val c = circlePoly(cx, cy, 68f, 32)
+                val hCoords = listOf(cx to (cy - 235f), (cx + 225f) to (cy + 95f), (cx - 225f) to (cy + 95f), cx to (cy + 250f))
+                val paths = mutableListOf(c)
+                hCoords.forEach { (hx, hy) ->
+                    paths.add(circlePoly(hx, hy, 44f, 22))
+                    paths.add(listOf(cx to cy, hx to hy))
+                }
+                ShapeRenderSpec("Methane (CH₄)", "Tetrahedral • 109.5°", paths, Color.parseColor("#FCD34D"))
+            }
+            "ethanol", "c2h5oh" -> {
+                val p1 = 230f to 540f
+                val p2 = 450f to 420f
+                val p3 = 670f to 540f
+                val oh = circlePoly(730f, 575f, 44f, 22)
+                ShapeRenderSpec("Ethanol (C₂H₅OH)", "CH₃–CH₂–OH", listOf(listOf(p1, p2, p3), oh), Color.parseColor("#6EE7B7"))
+            }
+            else -> null
+        }
+    }
+
+    private fun doubleBondSegment(a: Pair<Float, Float>, b: Pair<Float, Float>, cx: Float, cy: Float, scale: Float): List<Pair<Float, Float>> {
+        val ax = cx + (a.first - cx) * scale
+        val ay = cy + (a.second - cy) * scale
+        val bx = cx + (b.first - cx) * scale
+        val by = cy + (b.second - cy) * scale
+        return listOf(ax to ay, bx to by)
+    }
+
     private fun polySpec(name: String, sides: Int, sideVal: Float?, fmt: (Float) -> String, color: Int): ShapeRenderSpec {
         val label = if (sideVal != null) "side = ${fmt(sideVal)}" else "$sides equal sides"
         return ShapeRenderSpec(name, label, listOf(regularPoly(500f, 490f, 330f, sides, -90.0)), color)

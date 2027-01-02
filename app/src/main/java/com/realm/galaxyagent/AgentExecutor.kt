@@ -846,7 +846,7 @@ class AgentExecutor(
                         onLog("YouTube Subscriptions:\n$summary")
                         return ExecutionResult(true, summary)
                     } else {
-                        val msg = "No YouTube channel IDs added yet. Add them in Settings → Google & Feeds to see subscription videos here."
+                        val msg = "No YouTube channels added yet. Go to Settings → Google & Feeds and type @MKBHD (or tap a starter button)!"
                         onLog(msg)
                         return ExecutionResult(false, msg)
                     }
@@ -1336,7 +1336,27 @@ class AgentExecutor(
                 val lowerSubj = subject.lowercase()
                 val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ")
 
-                // 1) ALWAYS draw exact mathematical geometric shapes (with user dimensions!) no matter what!
+                // 1a) Exact textbook 2D chemical structures (0ms, zero wrong derivatives like nitrobenzene!).
+                UniversalLibrary.buildMoleculeSpec(subject)?.let { mol ->
+                    AgentStateBus.setAnnotations(
+                        listOf(
+                            ScreenAnnotation(
+                                kind = AnnotationKind.SKETCH,
+                                x1 = 0f,
+                                y1 = 0f,
+                                label = "${mol.name} — ${mol.dimensionLabel}",
+                                colorHex = mol.accentHex,
+                                normalized = true,
+                                paths = mol.paths
+                            )
+                        )
+                    )
+                    val msg = "Drew ${mol.name} (${mol.dimensionLabel})"
+                    onLog("Success: $msg")
+                    return ExecutionResult(true, msg)
+                }
+
+                // 1b) ALWAYS draw exact mathematical geometric shapes (with user dimensions!) no matter what!
                 if (UniversalLibrary.isShapeRequest(subject)) {
                     val spec = UniversalLibrary.buildShapeSpec(subject)
                     if (spec != null) {
@@ -1983,7 +2003,9 @@ class AgentExecutor(
             lower.contains("weather") || lower.contains("temperature") || lower.contains("who is") ||
             lower.contains("what is") || lower.contains("when is") || lower.contains("where is") ||
             lower.contains("how many") || lower.contains("how much") || lower.contains("capital of") ||
-            lower.contains("meaning of") || lower.contains(" to ") && lower.contains("km") ||
+            lower.contains("meaning of") || lower.contains("news") || lower.contains("headlines") ||
+            lower.contains("what's new") || lower.contains("whats new") ||
+            lower.contains(" to ") && lower.contains("km") ||
             raw.trim().endsWith("?")
         return if (looksLikeQuestion) AgentAction(action = "ask_qa", text = cleaned) else null
     }
@@ -2047,10 +2069,20 @@ class AgentExecutor(
 
     private fun parseDirectDrawCommand(raw: String): AgentAction? {
         val cleaned = raw.trim().trim('"', '\'', '.', '!', '?')
-        val m = Regex("""(?i)^(?:draw|paint|show\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:pic|picture|photo|image)\s+of)\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+(?:the\s+)?screen)?$""").matchEntire(cleaned)
+        val lowerAll = cleaned.lowercase()
+        // Never hijack maps, settings, notifications, news, YouTube feeds, or questions!
+        if (lowerAll.contains(" on map") || lowerAll.contains(" on the map") || lowerAll.contains(" in maps") ||
+            lowerAll.contains("settings") || lowerAll.contains("notification") || lowerAll.contains("news") ||
+            lowerAll.contains("youtube") || lowerAll.contains("what's new") || lowerAll.contains("whats new") ||
+            lowerAll.contains("who ") || lowerAll.contains("what ") || lowerAll.contains("where ") ||
+            lowerAll.contains("when ") || lowerAll.contains("how ") || lowerAll.contains("why ") ||
+            lowerAll.contains(" and ")
+        ) return null
+        val m = Regex("""(?i)^(?:draw|paint|show(?:\s+me)?(?:\s+(?:a|an|the)\s+(?:pic|picture|photo|image)\s+of)?)\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+(?:the\s+)?screen)?$""").matchEntire(cleaned)
             ?: return null
         val content = m.groupValues[1].trim()
         val lower = content.lowercase()
+        if (lower in setOf("apps", "home", "recents", "menu", "desktop", "screen", "recent apps")) return null
         return when {
             lower == "box" -> AgentAction(action = "draw_box", x = 220f, y = 360f, x2 = 780f, y2 = 580f)
             lower == "arrow" -> AgentAction(action = "draw_arrow", x = 220f, y = 340f, x2 = 760f, y2 = 560f)
@@ -2061,7 +2093,6 @@ class AgentExecutor(
                 if (evaluated != null) {
                     AgentAction(action = "draw_text", text = "$content = $evaluated", x = 500f, y = 440f)
                 } else {
-                    // Always fetch an internet picture first (Pokédex -> Wikipedia -> Commons), falling back to vector/AI only if offline.
                     AgentAction(action = "draw_sketch", text = content)
                 }
             }

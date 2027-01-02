@@ -376,6 +376,8 @@ class MainActivity : FragmentActivity() {
         var googleEmail by remember { mutableStateOf(GoogleServicesHelper.getStatus(context).savedEmail) }
         var ytChannels by remember { mutableStateOf(GoogleServicesHelper.getSavedChannels(context)) }
         var newsRegion by remember { mutableStateOf(GoogleServicesHelper.getNewsRegion(context)) }
+        var newsTopics by remember { mutableStateOf(GoogleServicesHelper.getNewsTopics(context)) }
+        var newsUseMemory by remember { mutableStateOf(GoogleServicesHelper.isNewsUsingMemory(context)) }
         var feedPreview by remember { mutableStateOf("") }
 
         val expressiveColors = rememberExpressiveColors(expressivePalette, context)
@@ -702,7 +704,7 @@ class MainActivity : FragmentActivity() {
                 appendLog("Shizuku Mode: scanned $count installed apps")
             }
 
-            if (showActionPill && overlayAllowed && !busState.isOverlayActive) {
+            if (showActionPill && overlayAllowed) {
                 OverlayService.startOverlay(context)
             }
             scope.launch {
@@ -3761,54 +3763,99 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
 
-                                SettingsSectionHeader("📰", "Discover News & YouTube Feeds")
+                                SettingsSectionHeader("📰", "News From Your Context")
                                 FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 1) {
-                                    Text("Ask \"tell me the news\" or \"what's new on YouTube\" to read headlines directly inside Galaxy Agent without opening Chrome or YouTube.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                    Text(
+                                        "Galaxy Agent pulls fresh headlines tailored to YOUR interests & saved Memories — no browser needed. Just ask \"tell me the news\".",
+                                        color = FrostedTokens.TextMuted,
+                                        fontSize = 11.sp
+                                    )
                                     OutlinedTextField(
-                                        value = newsRegion,
-                                        onValueChange = { newsRegion = it.uppercase(Locale.ROOT).take(2); GoogleServicesHelper.saveNewsRegion(context, newsRegion) },
-                                        label = { Text("News Region (e.g. IN, US, GB)") },
+                                        value = newsTopics,
+                                        onValueChange = { newsTopics = it; GoogleServicesHelper.saveNewsTopics(context, it) },
+                                        label = { Text("Your News Topics (comma-separated)") },
+                                        placeholder = { Text("e.g. Android, AI, Gaming, Space, Cricket") },
                                         singleLine = true,
                                         colors = fieldColors,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    SettingSwitchRow(
+                                        "Use my Memories for News context",
+                                        "Automatically mixes topics from your saved Memories into your news feed",
+                                        newsUseMemory
+                                    ) {
+                                        newsUseMemory = it
+                                        GoogleServicesHelper.setNewsUsingMemory(context, it)
+                                    }
+                                    val activeCtx = remember(newsTopics, newsUseMemory, memories.size) {
+                                        GoogleServicesHelper.buildPersonalizedNewsQuery(context)
+                                    }
+                                    Text(
+                                        if (activeCtx.isNotBlank()) "Live news context: $activeCtx" else "Live news context: Top headlines for $newsRegion",
+                                        color = expressiveColors.primary,
+                                        fontSize = 10.5.sp
+                                    )
                                     OutlinedTextField(
-                                        value = ytChannels,
-                                        onValueChange = { ytChannels = it; GoogleServicesHelper.saveChannels(context, it) },
-                                        label = { Text("YouTube Subscription Channel IDs (comma-separated UC...)") },
-                                        placeholder = { Text("UCBJycsmduvYEL83R_U4JriQ, UCMiJRAwDNSNzuYeN2uWa0pA") },
+                                        value = newsRegion,
+                                        onValueChange = { newsRegion = it.uppercase(Locale.ROOT).take(2); GoogleServicesHelper.saveNewsRegion(context, newsRegion) },
+                                        label = { Text("Country / Region Code (e.g. IN, US, GB)") },
+                                        singleLine = true,
                                         colors = fieldColors,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black),
-                                            onClick = {
-                                                scope.launch {
-                                                    feedPreview = "Loading news headlines..."
-                                                    val items = GoogleServicesHelper.fetchTopNews(context, limit = 6)
-                                                    feedPreview = if (items.isEmpty()) "No headlines loaded — check internet."
-                                                    else items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
-                                                }
+                                    Button(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black),
+                                        onClick = {
+                                            scope.launch {
+                                                feedPreview = "Loading your personalized news..."
+                                                val items = GoogleServicesHelper.fetchTopNews(context, limit = 6)
+                                                feedPreview = if (items.isEmpty()) "No headlines loaded — check internet."
+                                                else items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
                                             }
-                                        ) { Text("Load News", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                        OutlinedButton(
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(14.dp),
-                                            onClick = {
-                                                scope.launch {
-                                                    feedPreview = "Checking YouTube subscriptions..."
-                                                    val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
-                                                    feedPreview = if (vids.isEmpty()) "Add UC... YouTube channel IDs above to see latest videos."
-                                                    else vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
-                                                }
+                                        }
+                                    ) { Text("Test My News Feed", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                }
+
+                                SettingsSectionHeader("▶", "YouTube Feed (Super Easy)")
+                                FrostedSurfaceCard(accentColor = FrostedTokens.RedAccent, lightweight = lightweightGlass, revealIndex = 2) {
+                                    Text(
+                                        "How to add any channel in 10 seconds:\n1. Just type the channel's @handle (like @MKBHD) — OR paste its link.\n2. Or tap any starter button below.\n3. Ask \"what's new on YouTube\" anytime!",
+                                        color = FrostedTokens.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("@MKBHD", "@Mrwhosetheboss", "@LinusTechTips", "@Fireship", "@TheVerge").forEach { handle ->
+                                            FrostedPill("+ $handle") {
+                                                ytChannels = GoogleServicesHelper.appendChannel(context, handle)
+                                                Toast.makeText(context, "Added $handle", Toast.LENGTH_SHORT).show()
                                             }
-                                        ) { Text("Load YT Subs", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                        }
                                     }
+                                    OutlinedTextField(
+                                        value = ytChannels,
+                                        onValueChange = { ytChannels = it; GoogleServicesHelper.saveChannels(context, it) },
+                                        label = { Text("Channels (@handles, links, or UC... IDs)") },
+                                        placeholder = { Text("@MKBHD, @Mrwhosetheboss") },
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        onClick = {
+                                            scope.launch {
+                                                feedPreview = "Fetching latest videos from your channels..."
+                                                val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
+                                                feedPreview = if (vids.isEmpty()) "Could not load videos yet. Try tapping + @MKBHD above or check internet."
+                                                else vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
+                                            }
+                                        }
+                                    ) { Text("Load Latest Videos", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
                                     if (feedPreview.isNotBlank()) {
                                         Surface(color = Color(0x44000000), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Text(feedPreview, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.padding(10.dp))

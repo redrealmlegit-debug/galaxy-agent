@@ -700,8 +700,8 @@ class LlmClient(
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
+                    connectTimeout = 12000
+                    readTimeout = maxOf(timeoutMs, 42000)
                     requestMethod = "POST"
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")

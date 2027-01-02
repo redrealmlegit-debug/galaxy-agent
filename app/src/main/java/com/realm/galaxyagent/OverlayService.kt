@@ -329,8 +329,17 @@ class OverlayService : Service() {
         if (!canDrawOverlays(this)) return
         val wm = windowManager ?: return
         if (floatingImageWindow == null) floatingImageWindow = FloatingImageWindow(this, wm)
-        if (annotationView == null) attachAnnotationOverlay()
-        if (overlayRoot == null) attachOverlay()
+        if (annotationView == null || annotationView?.isAttachedToWindow == false) {
+            detachAnnotationOverlay()
+            attachAnnotationOverlay()
+        }
+        if (overlayRoot == null || overlayRoot?.isAttachedToWindow == false) {
+            detachOverlay()
+            attachOverlay()
+        }
+        overlayRoot?.visibility = View.VISIBLE
+        overlayRoot?.alpha = 1f
+        orbView?.visibility = View.VISIBLE
     }
 
     override fun onDestroy() {
@@ -772,19 +781,25 @@ class OverlayService : Service() {
         }
 
         val orb = ImageView(this).apply {
-            val pillStyle = AppIconManager.getSavedPillIcon(this@OverlayService)
-            setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
+            val custom = AppIconManager.getCustomIconBitmap(this@OverlayService)
+            if (custom != null) {
+                setImageBitmap(custom)
+            } else {
+                val pillStyle = AppIconManager.getSavedPillIcon(this@OverlayService)
+                setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
+            }
             scaleType = ImageView.ScaleType.FIT_CENTER
             background = frostedDrawable(
-                topColor = Color.parseColor("#D60F1728"),
-                bottomColor = Color.parseColor("#CC05080F"),
+                topColor = Color.parseColor("#E60F1728"),
+                bottomColor = Color.parseColor("#E605080F"),
                 strokeColor = Color.parseColor("#00E5FF"),
                 strokeDp = 1.8f,
                 radiusPx = dp(22).toFloat()
             )
             setPadding(dp(4), dp(4), dp(4), dp(4))
             clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            visibility = View.VISIBLE
         }
         orbView = orb
 
