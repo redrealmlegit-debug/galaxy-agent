@@ -61,8 +61,9 @@ object ImageFinderHelper {
 
         // 1) Try direct Wikipedia REST Summary endpoint first (fastest & cleanest!).
         val direct = trySummaryEndpoint(clean)
-        // 2) Fallback: MediaWiki search -> best page thumbnail.
-        val resolved = direct ?: trySearchEndpoint(clean) ?: return@withContext null
+        // 2) Fallback: MediaWiki article search -> best page thumbnail.
+        // 3) Fallback: Wikimedia Commons media file search -> real photo/illustration.
+        val resolved = direct ?: trySearchEndpoint(clean) ?: tryCommonsSearchEndpoint(clean) ?: return@withContext null
 
         val bytes = downloadBytes(resolved.imageUrl) ?: return@withContext null
         val bmp = decodeScaledBitmap(bytes, maxDim = 760) ?: return@withContext null
@@ -151,9 +152,61 @@ object ImageFinderHelper {
         }
     }
 
+    private fun tryCommonsSearchEndpoint(query: String): ResolvedMeta? {
+        val enc = URLEncoder.encode("$query filetype:bitmap", "UTF-8")
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=760&format=json"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 9000
+                readTimeout = 9000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .optJSONObject("query")
+                ?.optJSONObject("pages") ?: return null
+            var best: ResolvedMeta? = null
+            var bestIndex = Int.MAX_VALUE
+            val keys = pages.keys()
+            while (keys.hasNext()) {
+                val p = pages.optJSONObject(keys.next()) ?: continue
+                val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val mime = info.optString("mime", "").lowercase(Locale.US)
+                if (!mime.startsWith("image/") || mime.contains("svg") || mime.contains("tiff")) continue
+                val thumb = info.optString("thumburl", "").takeIf { isUsableRasterUrl(it) }
+                    ?: info.optString("url", "").takeIf { isUsableRasterUrl(it) }
+                    ?: continue
+                val idx = p.optInt("index", 99)
+                if (idx < bestIndex) {
+                    bestIndex = idx
+                    val rawTitle = p.optString("title", query)
+                        .removePrefix("File:")
+                        .substringBeforeLast('.')
+                        .replace('_', ' ')
+                        .trim()
+                    best = ResolvedMeta(
+                        title = query.split(' ').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase(Locale.US) } },
+                        subtitle = rawTitle.take(44),
+                        imageUrl = thumb
+                    )
+                }
+            }
+            best
+        } catch (e: Exception) {
+            Log.w(TAG, "Commons lookup failed for '$query': ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun isUsableRasterUrl(url: String): Boolean {
         val l = url.lowercase(Locale.US)
-        return l.startsWith("http") && !l.endsWith(".svg") && !l.contains("flag_of_") && !l.contains("commons-logo")
+        return l.startsWith("http") &&
+            !l.endsWith(".svg") && !l.endsWith(".pdf") && !l.endsWith(".tif") && !l.endsWith(".tiff") &&
+            !l.contains(".svg/") && !l.contains("flag_of_") && !l.contains("commons-logo") && !l.contains("wikimedia-logo")
     }
 
     private fun downloadBytes(url: String): ByteArray? {

@@ -56,8 +56,15 @@ class OverlayService : Service() {
         const val ACTION_START_GAME_MODE = "com.realm.galaxyagent.START_GAME_MODE"
         const val ACTION_STOP_GAME_MODE = "com.realm.galaxyagent.STOP_GAME_MODE"
         const val ACTION_STOP_ALL = "com.realm.galaxyagent.STOP_ALL"
+        const val ACTION_REFRESH_PILL_ICON = "com.realm.galaxyagent.REFRESH_PILL_ICON"
 
         fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+        fun refreshPillIcon(context: Context) {
+            runCatching {
+                context.startService(Intent(context, OverlayService::class.java).apply { action = ACTION_REFRESH_PILL_ICON })
+            }
+        }
 
         fun startOverlay(context: Context) {
             startServiceCompat(context, Intent(context, OverlayService::class.java).apply { action = ACTION_SHOW_OVERLAY })
@@ -289,6 +296,10 @@ class OverlayService : Service() {
                 gameModeJob?.cancel()
                 gameModeJob = null
                 updateNotification("Game Mode stopped")
+            }
+            ACTION_REFRESH_PILL_ICON -> {
+                val pillStyle = AppIconManager.getSavedPillIcon(this)
+                orbView?.setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
             }
             ACTION_STOP_ALL -> {
                 AgentStateBus.requestStop()
@@ -714,8 +725,9 @@ class OverlayService : Service() {
         }
 
         val orb = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher_round)
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            val pillStyle = AppIconManager.getSavedPillIcon(this@OverlayService)
+            setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
+            scaleType = ImageView.ScaleType.FIT_CENTER
             background = frostedDrawable(
                 topColor = Color.parseColor("#D60F1728"),
                 bottomColor = Color.parseColor("#CC05080F"),
@@ -723,7 +735,7 @@ class OverlayService : Service() {
                 strokeDp = 1.8f,
                 radiusPx = dp(22).toFloat()
             )
-            setPadding(dp(3), dp(3), dp(3), dp(3))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
         }

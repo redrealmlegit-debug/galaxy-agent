@@ -142,7 +142,12 @@ adb shell am broadcast \
 - `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
 - **Voice, Hindi & Wispr Flow**: pick **English (IN)**, **Hindi (हिन्दी)**, or **Auto** in **Settings**, or launch **Wispr Flow** (`com.wispr.flowapp`).
 - **One UI Live Chip & Now Bar**: works even when the floating pill is OFF — displays live step progress (`3/60 • 4s`), active goal, expanded timestamped activity trail, and exact elapsed duration (live while running, frozen on completion).
-- **Fluid Dock, Overscroll Bounce & Expressive Tonal Themes**: swipe effortlessly across `Home` | `Widgets` | `Settings` with a kept-alive `HorizontalPager`, GPU-accelerated floating dock, and silky rubber-band overscroll bounce on vertical and horizontal edges; pick **Dynamic Tonal** (wallpaper-derived Android 12+), **Aurora Cyan**, **Pixel Lavender**, **Sage Mint**, or **Warm Coral** plus **Glass Blur** (`Off` / `Soft` / `Deep`) in **Settings**.
+- **Visuals Category (All Themes, Icons & Effects in One Place)**:
+  - **8 Unified App & Widget Themes**: `Dynamic Tonal`, `Ocean Teal`, `Aurora`, `Lavender`, `Sage Mint`, `Warm Coral`, `Berry Rose`, and `AMOLED`.
+  - **Card Colors**: live preview card + `Default`, `Accent`, `Gradient` (with dual-color preset swatches), and `Solid`.
+  - **Material Expressive Logo & Icon Picker**: 6 switchable home-screen launcher icons (`Expressive`, `Ocean Teal`, `Lavender`, `Sage Mint`, `Sunset`, `AMOLED`) + 5 live-swappable floating pill icons (`Logo`, `Sparkle`, `Orbit`, `Crystal`, `Minimal G`).
+  - **Effects & 11 Background Animations**: `Outlines`, scrolling **Top App Bar Blur**, `Backdrop Glow`, `Lightweight Mode`, tilt **Parallax**, **Seasonal themes**, and 11 GPU-friendly background animations (`Circles`, `Rings`, `Mesh`, `Space`, `Shapes`, `Snow`, `Grid`, `Particles`, `Lava lamp`, `None`, `Random`).
+- **Always-Internet Draw**: saying `"draw <anything>"` fetches real pictures from the internet first (all 1,025 Pokémon via PokéAPI → Wikipedia → Wikimedia Commons), falling back to vector/AI sketches only if offline or explicitly asked to `"sketch"`.
 - **AI Custom Widgets**: describe a style & apps in plain English inside **Widgets** — renders multi-layered ambient glow orbs, specular glass sheen, and shortcuts integrated with **Google Apps** & **Samsung Apps**.
 
 ---

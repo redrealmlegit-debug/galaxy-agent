@@ -134,10 +134,13 @@ object WidgetCatalog {
                     Triple(AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812"))
                 }
             }
+            ExpressivePalette.OCEAN_TEAL -> Triple(AndroidColor.parseColor("#2DD4BF"), AndroidColor.parseColor("#08243E"), AndroidColor.parseColor("#004E5C"))
             ExpressivePalette.AURORA -> Triple(AndroidColor.parseColor("#00E5FF"), AndroidColor.parseColor("#081426"), AndroidColor.parseColor("#040812"))
             ExpressivePalette.LAVENDER -> Triple(AndroidColor.parseColor("#C4B5FD"), AndroidColor.parseColor("#18102E"), AndroidColor.parseColor("#070512"))
             ExpressivePalette.EMERALD -> Triple(AndroidColor.parseColor("#6EE7B7"), AndroidColor.parseColor("#071D1A"), AndroidColor.parseColor("#030B0A"))
             ExpressivePalette.SUNSET -> Triple(AndroidColor.parseColor("#FCD34D"), AndroidColor.parseColor("#24140D"), AndroidColor.parseColor("#0D0706"))
+            ExpressivePalette.BERRY_ROSE -> Triple(AndroidColor.parseColor("#FDA4AF"), AndroidColor.parseColor("#240C18"), AndroidColor.parseColor("#0B0409"))
+            ExpressivePalette.OBSIDIAN -> Triple(AndroidColor.parseColor("#E2E8F0"), AndroidColor.parseColor("#0B0E17"), AndroidColor.parseColor("#020307"))
         }
     }
 

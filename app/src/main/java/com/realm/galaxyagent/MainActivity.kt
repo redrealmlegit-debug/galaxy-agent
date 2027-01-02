@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -151,6 +152,13 @@ class MainActivity : ComponentActivity() {
         private const val PREF_LIGHTWEIGHT_GLASS = "lightweight_glass"
         private const val PREF_EXPRESSIVE_PALETTE = "expressive_palette"
         private const val PREF_GLASS_BLUR_MODE = "glass_blur_mode"
+        private const val PREF_CARD_STYLE = "visual_card_style"
+        private const val PREF_GRADIENT_PRESET = "visual_gradient_preset"
+        private const val PREF_SHOW_OUTLINES = "visual_show_outlines"
+        private const val PREF_TOP_BAR_BLUR = "visual_top_bar_blur"
+        private const val PREF_BG_ANIMATION = "visual_bg_animation"
+        private const val PREF_PARALLAX = "visual_parallax"
+        private const val PREF_SEASONAL = "visual_seasonal"
     }
 
     private var receiverRegistered = false
@@ -258,7 +266,36 @@ class MainActivity : ComponentActivity() {
             val saved = prefs.getString(PREF_GLASS_BLUR_MODE, GlassBlurMode.SOFT.name)
             mutableStateOf(runCatching { GlassBlurMode.valueOf(saved ?: "") }.getOrDefault(GlassBlurMode.SOFT))
         }
+        var cardStyle by remember {
+            val saved = prefs.getString(PREF_CARD_STYLE, CardStyleMode.DEFAULT.name)
+            mutableStateOf(runCatching { CardStyleMode.valueOf(saved ?: "") }.getOrDefault(CardStyleMode.DEFAULT))
+        }
+        var gradientPreset by remember {
+            val saved = prefs.getString(PREF_GRADIENT_PRESET, GradientPreset.OCEAN_TEAL.name)
+            mutableStateOf(runCatching { GradientPreset.valueOf(saved ?: "") }.getOrDefault(GradientPreset.OCEAN_TEAL))
+        }
+        var showOutlines by remember { mutableStateOf(prefs.getBoolean(PREF_SHOW_OUTLINES, true)) }
+        var topBarBlur by remember { mutableStateOf(prefs.getBoolean(PREF_TOP_BAR_BLUR, true)) }
+        var bgAnimation by remember {
+            val saved = prefs.getString(PREF_BG_ANIMATION, BgAnimationType.SHAPES.name)
+            mutableStateOf(runCatching { BgAnimationType.valueOf(saved ?: "") }.getOrDefault(BgAnimationType.SHAPES))
+        }
+        var parallaxEnabled by remember { mutableStateOf(prefs.getBoolean(PREF_PARALLAX, true)) }
+        var seasonalThemes by remember { mutableStateOf(prefs.getBoolean(PREF_SEASONAL, true)) }
+        var appIconVariant by remember { mutableStateOf(AppIconManager.getSavedAppIcon(context)) }
+        var pillIconStyle by remember { mutableStateOf(AppIconManager.getSavedPillIcon(context)) }
         val expressiveColors = rememberExpressiveColors(expressivePalette, context)
+        val visualSettings = remember(cardStyle, gradientPreset, showOutlines, topBarBlur, bgAnimation, parallaxEnabled, seasonalThemes) {
+            VisualSettingsState(
+                cardStyle = cardStyle,
+                gradientPreset = gradientPreset,
+                showOutlines = showOutlines,
+                topBarBlur = topBarBlur,
+                bgAnimation = bgAnimation,
+                parallaxEnabled = parallaxEnabled,
+                seasonalThemes = seasonalThemes
+            )
+        }
 
         fun goToTab(target: AppTab) {
             scope.launch {
@@ -449,6 +486,13 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(PREF_LIGHTWEIGHT_GLASS, lightweightGlass)
                 .putString(PREF_EXPRESSIVE_PALETTE, expressivePalette.name)
                 .putString(PREF_GLASS_BLUR_MODE, glassBlurMode.name)
+                .putString(PREF_CARD_STYLE, cardStyle.name)
+                .putString(PREF_GRADIENT_PRESET, gradientPreset.name)
+                .putBoolean(PREF_SHOW_OUTLINES, showOutlines)
+                .putBoolean(PREF_TOP_BAR_BLUR, topBarBlur)
+                .putString(PREF_BG_ANIMATION, bgAnimation.name)
+                .putBoolean(PREF_PARALLAX, parallaxEnabled)
+                .putBoolean(PREF_SEASONAL, seasonalThemes)
                 .apply()
             if (showFeedback) {
                 appendLog("Saved settings (provider=${llmMode.displayName}, model=${currentModel(llmMode)})")
@@ -649,15 +693,104 @@ class MainActivity : ComponentActivity() {
         )
 
         ProvideExpressiveGlass(expressiveColors) {
+        ProvideVisualSettings(visualSettings) {
         Box(modifier = Modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
-            FrostedBackdrop(
-                driftPhaseProvider = { driftPhaseState.value },
+            AnimatedExpressiveBackground(
+                animationType = bgAnimation,
+                seasonalThemes = seasonalThemes,
+                parallaxEnabled = parallaxEnabled,
                 lightweight = lightweightGlass,
                 blurMode = glassBlurMode
             )
 
             Scaffold(
                 containerColor = Color.Transparent,
+                topBar = {
+                    val activeScroll = when (activeTab) {
+                        AppTab.HOME -> homeScroll
+                        AppTab.WIDGETS -> widgetsScroll
+                        AppTab.SETTINGS -> settingsScroll
+                    }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        FloatingBlurredTopBarBackground(
+                            scrollOffsetProvider = { activeScroll.value },
+                            blurEnabled = topBarBlur,
+                            lightweight = lightweightGlass,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val activeAnim = busState.isLiveActive || busState.isRunning || busState.isWakeActive
+                                MaterialExpressiveLogo(
+                                    size = 42.dp,
+                                    bgStart = Color(appIconVariant.bgStartHex),
+                                    bgEnd = Color(appIconVariant.bgEndHex),
+                                    accent = if (activeAnim) orbColor else expressiveColors.primary,
+                                    modifier = Modifier.graphicsLayer {
+                                        val s = if (activeAnim && !lightweightGlass) orbScaleState.value else 1f
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                )
+                                Column {
+                                    Text(
+                                        "Galaxy Agent",
+                                        color = FrostedTokens.TextHigh,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = when {
+                                            busState.isLiveActive -> "Live Voice & Vision"
+                                            busState.isWakeActive -> "Listening: \"Hey Galaxy\""
+                                            busState.isRunning -> if (unlimitedSteps) "Executing Task (∞ steps)" else "Executing Task (max 60 steps)"
+                                            accConnected -> "${llmMode.displayName} • Ready"
+                                            else -> "Setup in Settings"
+                                        },
+                                        color = orbColor,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FrostedPill(
+                                    label = "✦",
+                                    accent = expressiveColors.primary,
+                                    active = activeTab == AppTab.SETTINGS,
+                                    onClick = { goToTab(AppTab.SETTINGS) }
+                                )
+                                FrostedPill(
+                                    label = when {
+                                        !overlayAllowed -> "Overlay"
+                                        busState.isOverlayActive -> "Pill ON"
+                                        else -> "Pill"
+                                    },
+                                    accent = if (busState.isOverlayActive) FrostedTokens.CyanAccent else Color(0x88FFFFFF),
+                                    active = busState.isOverlayActive,
+                                    onClick = {
+                                        ensureNotifPermission()
+                                        if (!overlayAllowed) openOverlayPermission()
+                                        else if (busState.isOverlayActive) OverlayService.stopAll(context)
+                                        else OverlayService.startOverlay(context)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
                 bottomBar = {
                     SwipeableDockBar(
                         pagerState = pagerState,
@@ -689,70 +822,26 @@ class MainActivity : ComponentActivity() {
                                 .padding(innerPadding)
                                 .rubberBandOverscrollVertical()
                                 .verticalScroll(pageScroll)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                        // Shared Top Header
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                val activeAnim = busState.isLiveActive || busState.isRunning || busState.isWakeActive
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .graphicsLayer {
-                                            val s = if (activeAnim && !lightweightGlass) orbScaleState.value else 1f
-                                            scaleX = s
-                                            scaleY = s
-                                        }
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(orbColor.copy(alpha = 0.85f), Color(0xCC0A1020), expressiveColors.secondary.copy(alpha = 0.50f))
-                                            )
-                                        )
-                                        .border(1.dp, Brush.verticalGradient(listOf(Color(0xC0FFFFFF), orbColor.copy(alpha = 0.45f))), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("✦", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                }
-                                Column {
-                                    Text("Galaxy Agent", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = when {
-                                            busState.isLiveActive -> "Live Voice & Vision"
-                                            busState.isWakeActive -> "Listening: \"Hey Galaxy\""
-                                            busState.isRunning -> if (unlimitedSteps) "Executing Task (∞ steps)" else "Executing Task (max 60 steps)"
-                                            accConnected -> "${llmMode.displayName} • Ready"
-                                            else -> "Setup in Settings"
-                                        },
-                                        color = orbColor,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                            FrostedPill(
-                                label = when {
-                                    !overlayAllowed -> "Overlay"
-                                    busState.isOverlayActive -> "Pill ON"
-                                    else -> "Pill"
-                                },
-                                accent = if (busState.isOverlayActive) FrostedTokens.CyanAccent else Color(0x88FFFFFF),
-                                active = busState.isOverlayActive,
-                                onClick = {
-                                    ensureNotifPermission()
-                                    if (!overlayAllowed) openOverlayPermission()
-                                    else if (busState.isOverlayActive) OverlayService.stopAll(context)
-                                    else OverlayService.startOverlay(context)
-                                }
-                            )
-                        }
-
                         if (tab == AppTab.HOME) {
                             // ===== HOME SECTION =====
+                            if (seasonalThemes) {
+                                SeasonalThemeHelper.activeSeasonalGreeting()?.let { greeting ->
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = greeting,
+                                            color = FrostedTokens.TextHigh,
+                                            fontSize = 19.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                             // Compact readiness pills
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1493,6 +1582,295 @@ class MainActivity : ComponentActivity() {
                             }
                         } else {
                             // ===== SETTINGS SECTION =====
+                            // ===== VISUALS CATEGORY (ALL visual customization in one place!) =====
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Visuals", color = expressiveColors.primary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Theme • Icons • Effects", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                            }
+
+                            // 1) App Theme + Live Card Colors Preview (matches reference Appearance screen!)
+                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("App Theme", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Same expressive themes as Widgets — updates both app and synced widgets.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ExpressivePalette.values().forEach { pal ->
+                                        FilterChip(
+                                            selected = expressivePalette == pal,
+                                            onClick = {
+                                                expressivePalette = pal
+                                                saveSettings(false)
+                                                GalaxyWidgetProvider.updateAllWidgets(context)
+                                                appendLog("App theme set to ${pal.displayName}")
+                                            },
+                                            label = { Text(pal.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.28f),
+                                                selectedLabelColor = expressiveColors.primary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+
+                                Text("Card Colors", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                // Live preview card showing exact active theme, card style & Material Expressive logo!
+                                val previewBrush = when (cardStyle) {
+                                    CardStyleMode.GRADIENT -> Brush.horizontalGradient(listOf(gradientPreset.startColor, gradientPreset.midColor, gradientPreset.endColor))
+                                    CardStyleMode.ACCENT -> Brush.horizontalGradient(listOf(expressiveColors.primary.copy(alpha = 0.34f), expressiveColors.surfaceBody))
+                                    CardStyleMode.SOLID -> Brush.verticalGradient(listOf(Color(0xE6101622), Color(0xEE0B1019)))
+                                    CardStyleMode.DEFAULT -> Brush.verticalGradient(listOf(expressiveColors.surfaceTop, expressiveColors.surfaceBody, expressiveColors.surfaceBottom))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(previewBrush)
+                                        .then(if (showOutlines) Modifier.border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(22.dp)) else Modifier)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        MaterialExpressiveLogo(
+                                            size = 42.dp,
+                                            bgStart = Color(appIconVariant.bgStartHex),
+                                            bgEnd = Color(appIconVariant.bgEndHex),
+                                            accent = expressiveColors.primary
+                                        )
+                                        Column {
+                                            Text("Galaxy Agent", color = FrostedTokens.TextHigh, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                            Text("${expressivePalette.displayName} • ${cardStyle.displayName}", color = FrostedTokens.TextHigh.copy(alpha = 0.78f), fontSize = 11.sp)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("✦", color = Color(0xFF0A1020), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    CardStyleMode.values().forEach { style ->
+                                        val selected = cardStyle == style
+                                        Surface(
+                                            color = if (selected) expressiveColors.primary.copy(alpha = 0.28f) else Color(0x1EFFFFFF),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) expressiveColors.primary else Color(0x28FFFFFF),
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable { cardStyle = style; saveSettings(false) }
+                                        ) {
+                                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = style.displayName,
+                                                    color = if (selected) expressiveColors.primary else FrostedTokens.TextMuted,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (cardStyle == CardStyleMode.GRADIENT) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        GradientPreset.values().forEach { gp ->
+                                            val sel = gradientPreset == gp
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Brush.horizontalGradient(listOf(gp.startColor, gp.midColor, gp.endColor)))
+                                                    .border(
+                                                        width = if (sel) 2.dp else 1.dp,
+                                                        color = if (sel) Color.White else Color(0x44FFFFFF),
+                                                        shape = RoundedCornerShape(50)
+                                                    )
+                                                    .clickable { gradientPreset = gp; saveSettings(false) }
+                                                    .padding(horizontal = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(gp.displayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2) App Icon & Floating Pill Icon Selection
+                            FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("App Icon & Pill Logo", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Pick a Material Expressive home-screen launcher icon and floating pill emblem.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AppIconVariant.values().forEach { variant ->
+                                        val selected = appIconVariant == variant
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(if (selected) expressiveColors.primary.copy(alpha = 0.20f) else Color(0x16FFFFFF))
+                                                .border(
+                                                    width = if (selected) 1.5.dp else 1.dp,
+                                                    color = if (selected) expressiveColors.primary else Color(0x28FFFFFF),
+                                                    shape = RoundedCornerShape(16.dp)
+                                                )
+                                                .clickable {
+                                                    appIconVariant = variant
+                                                    AppIconManager.applyAppIcon(context, variant)
+                                                    Toast.makeText(context, "Launcher icon set to ${variant.displayName} (may take a moment)", Toast.LENGTH_SHORT).show()
+                                                    appendLog("App icon switched to ${variant.displayName}")
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            MaterialExpressiveLogo(
+                                                size = 44.dp,
+                                                bgStart = Color(variant.bgStartHex),
+                                                bgEnd = Color(variant.bgEndHex),
+                                                accent = Color(variant.accentHex)
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                variant.displayName,
+                                                color = if (selected) expressiveColors.primary else FrostedTokens.TextMuted,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text("Floating Pill Icon", color = FrostedTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PillIconStyle.values().forEach { style ->
+                                        FilterChip(
+                                            selected = pillIconStyle == style,
+                                            onClick = {
+                                                pillIconStyle = style
+                                                AppIconManager.savePillIcon(context, style)
+                                                OverlayService.refreshPillIcon(context)
+                                                appendLog("Floating pill icon set to ${style.displayName}")
+                                            },
+                                            label = { Text("${style.glyph} ${style.displayName}", fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.tertiary.copy(alpha = 0.28f),
+                                                selectedLabelColor = expressiveColors.tertiary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3) Effects & Background Animation (matches Morphe Appearance & Background Animation screens!)
+                            FrostedSurfaceCard(accentColor = expressiveColors.tertiary, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("Effects", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                SettingSwitchRow("Outlines", "Draws a thin edge around cards, panels and buttons", showOutlines) {
+                                    showOutlines = it; saveSettings(false)
+                                }
+                                SettingSwitchRow("Blur", "Blurs content scrolling under the top app bar and panels", topBarBlur) {
+                                    topBarBlur = it; saveSettings(false)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Backdrop Glow:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
+                                    GlassBlurMode.values().forEach { bm ->
+                                        FilterChip(
+                                            selected = glassBlurMode == bm,
+                                            onClick = {
+                                                glassBlurMode = bm
+                                                if (bm != GlassBlurMode.OFF && lightweightGlass) lightweightGlass = false
+                                                saveSettings(false)
+                                                appendLog("Backdrop glow set to ${bm.displayName}")
+                                            },
+                                            label = { Text(bm.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.tertiary.copy(alpha = 0.26f),
+                                                selectedLabelColor = expressiveColors.tertiary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Maximum FPS & battery saver", lightweightGlass) {
+                                    lightweightGlass = it; saveSettings(false)
+                                }
+
+                                Spacer(Modifier.height(2.dp))
+                                Text("Background Animation", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                if (seasonalThemes) {
+                                    SeasonalThemeHelper.activeSeasonalBanner()?.let { banner ->
+                                        Surface(
+                                            color = expressiveColors.primary.copy(alpha = 0.20f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth().border(1.dp, expressiveColors.primary.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
+                                        ) {
+                                            Text(banner, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                        }
+                                    }
+                                }
+                                // 3-column grid of all 11 animated backgrounds
+                                val animRows = remember { BgAnimationType.values().toList().chunked(3) }
+                                animRows.forEach { rowItems ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rowItems.forEach { anim ->
+                                            val sel = bgAnimation == anim
+                                            Surface(
+                                                color = if (sel) expressiveColors.primary.copy(alpha = 0.26f) else Color(0x1CFFFFFF),
+                                                shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .border(
+                                                        width = if (sel) 1.5.dp else 1.dp,
+                                                        color = if (sel) expressiveColors.primary else Color(0x22FFFFFF),
+                                                        shape = RoundedCornerShape(16.dp)
+                                                    )
+                                                    .clickable {
+                                                        bgAnimation = anim
+                                                        if (lightweightGlass && anim != BgAnimationType.NONE) lightweightGlass = false
+                                                        saveSettings(false)
+                                                        appendLog("Background animation set to ${anim.displayName}")
+                                                    }
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(anim.glyph, color = if (sel) expressiveColors.primary else FrostedTokens.TextHigh, fontSize = 16.sp)
+                                                    Text(anim.displayName, color = if (sel) expressiveColors.primary else FrostedTokens.TextMuted, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                                SettingSwitchRow("Parallax effect", "Smooth background shifting when tilting the device", parallaxEnabled) {
+                                    parallaxEnabled = it; saveSettings(false)
+                                }
+                                SettingSwitchRow("Seasonal themes", "Festive backgrounds and greetings during holidays", seasonalThemes) {
+                                    seasonalThemes = it; saveSettings(false)
+                                }
+                            }
+
                             // AI Providers Card
                             FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 0) {
                                 Text("AI Providers", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1734,52 +2112,11 @@ class MainActivity : ComponentActivity() {
 
                             // Vision, Live, Overlay & Display Card
                             FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 2) {
-                                Text("Vision, Live & Visuals", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate, Gallery & sparse screens", useVision) { useVision = it; saveSettings(false) }
+                                Text("Vision & Live Automation", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate, Gallery, WhatsApp & sparse screens", useVision) { useVision = it; saveSettings(false) }
                                 SettingSwitchRow("Unlimited Steps Mode", "No 60-step cap — play games or run endless loops until Stop", unlimitedSteps) { unlimitedSteps = it; saveSettings(false) }
                                 SettingSwitchRow("Show On-Screen Action / Fill Pill", "Shows active step & text fills over other apps", showActionPill) { showActionPill = it; saveSettings(false) }
                                 SettingSwitchRow("Auto-Act in Live Mode", "Executes actions toward your Live Goal", liveAutoAct) { liveAutoAct = it; saveSettings(false) }
-                                SettingSwitchRow("Lightweight Visual Mode", if (recommendedLightweight) "Recommended on this device" else "Disables live blur for extra FPS/battery", lightweightGlass) { lightweightGlass = it; saveSettings(false) }
-                                Text("Expressive Tonal Theme", color = FrostedTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    ExpressivePalette.values().forEach { pal ->
-                                        FilterChip(
-                                            selected = expressivePalette == pal,
-                                            onClick = {
-                                                expressivePalette = pal
-                                                saveSettings(false)
-                                                GalaxyWidgetProvider.updateAllWidgets(context)
-                                                appendLog("Theme set to ${pal.displayName}")
-                                            },
-                                            label = { Text(pal.displayName, fontSize = 11.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.28f),
-                                                selectedLabelColor = expressiveColors.primary,
-                                                labelColor = FrostedTokens.TextMuted
-                                            )
-                                        )
-                                    }
-                                }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Glass Blur:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
-                                    GlassBlurMode.values().forEach { bm ->
-                                        FilterChip(
-                                            selected = glassBlurMode == bm,
-                                            onClick = {
-                                                glassBlurMode = bm
-                                                if (bm != GlassBlurMode.OFF && lightweightGlass) lightweightGlass = false
-                                                saveSettings(false)
-                                                appendLog("Real-time glass blur set to ${bm.displayName}")
-                                            },
-                                            label = { Text(bm.displayName, fontSize = 11.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = expressiveColors.tertiary.copy(alpha = 0.26f),
-                                                selectedLabelColor = expressiveColors.tertiary,
-                                                labelColor = FrostedTokens.TextMuted
-                                            )
-                                        )
-                                    }
-                                }
                                 OutlinedTextField(value = liveGoal, onValueChange = { liveGoal = it; saveSettings(false) }, label = { Text("Default Live Goal") }, singleLine = true, colors = fieldColors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Live Interval:", color = FrostedTokens.TextMuted, fontSize = 12.sp)
@@ -2061,6 +2398,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
         }
         }
     }

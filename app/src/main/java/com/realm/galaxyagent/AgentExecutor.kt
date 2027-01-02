@@ -1270,8 +1270,7 @@ class AgentExecutor(
                 ensureOverlayForDrawing()
                 val subject = action.text.ifBlank { action.target.ifBlank { action.reason } }.trim()
                 val lowerSubj = subject.lowercase()
-                val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ") ||
-                    lowerSubj in setOf("square", "rectangle", "diamond", "pokeball", "poke ball")
+                val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ")
 
                 if (!wantsVectorOnly) {
                     // 1) Full 1,025-Pokémon Pokédex (Gen 1 #0001 -> Gen 9 #1025, official artwork cached on disk!).
@@ -1967,21 +1966,16 @@ class AgentExecutor(
         val content = m.groupValues[1].trim()
         val lower = content.lowercase()
         return when {
-            lower == "circle" || lower == "ring" -> AgentAction(action = "draw_circle", x = 500f, y = 460f, x2 = 180f)
-            lower == "square" || lower == "rectangle" || lower == "diamond" -> AgentAction(action = "draw_sketch", text = lower)
             lower == "box" -> AgentAction(action = "draw_box", x = 220f, y = 360f, x2 = 780f, y2 = 580f)
             lower == "arrow" -> AgentAction(action = "draw_arrow", x = 220f, y = 340f, x2 = 760f, y2 = 560f)
             lower == "line" -> AgentAction(action = "draw_line", x = 180f, y = 480f, x2 = 820f, y2 = 480f)
-            lower == "triangle" -> AgentAction(action = "draw_triangle", x = 500f, y = 470f, x2 = 220f)
-            lower == "star" -> AgentAction(action = "draw_star", x = 500f, y = 470f, x2 = 220f)
-            lower == "heart" -> AgentAction(action = "draw_heart", x = 500f, y = 470f, x2 = 210f)
             lower.startsWith("text ") -> AgentAction(action = "draw_text", text = content.substring(5).trim(), x = 500f, y = 440f)
             else -> {
                 val evaluated = evaluateMathExpression(content)
                 if (evaluated != null) {
                     AgentAction(action = "draw_text", text = "$content = $evaluated", x = 500f, y = 440f)
                 } else {
-                    // Draw actual vector sketch (built-in cat/house/smiley/sun/fish/flower or AI sketch), never just the word!
+                    // Always fetch an internet picture first (Pokédex -> Wikipedia -> Commons), falling back to vector/AI only if offline.
                     AgentAction(action = "draw_sketch", text = content)
                 }
             }
