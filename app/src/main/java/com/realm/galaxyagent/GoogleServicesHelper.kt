@@ -4,9 +4,16 @@ import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.text.Html
 import android.util.Log
+import android.util.LruCache
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +26,10 @@ data class FeedItem(
     val title: String,
     val source: String,
     val url: String,
-    val published: String = ""
+    val published: String = "",
+    val thumbnailUrl: String = "",
+    val summary: String = "",
+    val isVideo: Boolean = false
 )
 
 data class GoogleServicesStatus(
@@ -41,7 +51,13 @@ object GoogleServicesHelper {
     private const val PREF_NEWS_REGION = "google_news_region"
     private const val PREF_NEWS_TOPICS = "google_news_topics"
     private const val PREF_NEWS_USE_MEMORY = "google_news_use_memory"
+    private const val PREF_NEWS_TAP_DETAILS = "google_news_tap_details"
     private const val PREF_YT_CACHE_PREFIX = "yt_handle_cache_"
+
+    private val thumbCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    private val ogImageCache = object : LruCache<String, String>(60) {}
 
     fun getStatus(context: Context): GoogleServicesStatus {
         val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
@@ -152,6 +168,153 @@ object GoogleServicesHelper {
             .edit().putBoolean(PREF_NEWS_USE_MEMORY, enabled).apply()
     }
 
+    fun isNewsTapShowsDetails(context: Context): Boolean =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_NEWS_TAP_DETAILS, false)
+
+    fun setNewsTapShowsDetails(context: Context, showDetails: Boolean) {
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_NEWS_TAP_DETAILS, showDetails).apply()
+    }
+
+    /**
+     * Opens a YouTube URL in YouTube Morphe first, falling back to ReVanced YouTube,
+     * stock YouTube, and finally the default browser. Returns the app label launched or null.
+     */
+    fun openInYouTubeMorphe(context: Context, url: String): String? {
+        val clean = url.trim()
+        if (clean.isBlank()) return null
+        val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null
+        val targets = listOf(
+            "app.morphe.android.youtube" to "YouTube Morphe",
+            "app.revanced.android.youtube" to "YouTube ReVanced",
+            "com.google.android.youtube" to "YouTube"
+        )
+        for ((pkg, label) in targets) {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+                if (runCatching { context.startActivity(intent) }.isSuccess) return label
+            }
+        }
+        return if (openUrlInBrowser(context, clean)) "Browser" else null
+    }
+
+    fun openUrlInBrowser(context: Context, url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isBlank()) return false
+        val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    /** Loads and caches a downsampled thumbnail bitmap on Dispatchers.IO. */
+    suspend fun loadThumbnail(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        val clean = url.trim().let {
+            if (it.startsWith("http://")) "https://" + it.removePrefix("http://") else it
+        }
+        if (!clean.startsWith("https://")) return@withContext null
+        thumbCache.get(clean)?.let { return@withContext it }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 5000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
+            }
+            if (conn.responseCode !in 200..299) return@withContext null
+            val bytes = conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (total < 3_500_000) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                out.toByteArray()
+            }
+            if (bytes.isEmpty()) return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            var sample = 1
+            val maxDim = 420
+            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@withContext null
+            thumbCache.put(clean, bmp)
+            bmp
+        } catch (e: Exception) {
+            Log.w(TAG, "Thumbnail load failed ($clean): ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Best-effort og:image / twitter:image lookup for articles whose RSS lacked an inline thumbnail. */
+    suspend fun resolveArticleOgImage(articleUrl: String): String = withContext(Dispatchers.IO) {
+        val clean = articleUrl.trim()
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return@withContext ""
+        if (clean.contains("news.google.com/rss/articles", ignoreCase = true)) return@withContext ""
+        ogImageCache.get(clean)?.let { return@withContext it }
+        var conn: HttpURLConnection? = null
+        var found = ""
+        try {
+            conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 4000
+                readTimeout = 4500
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
+            }
+            if (conn.responseCode in 200..299) {
+                val html = conn.inputStream.bufferedReader().use { reader ->
+                    val sb = StringBuilder()
+                    val buf = CharArray(8192)
+                    while (sb.length < 120_000) {
+                        val n = reader.read(buf)
+                        if (n <= 0) break
+                        sb.append(buf, 0, n)
+                        if (sb.contains("</head>", ignoreCase = true)) break
+                    }
+                    sb.toString()
+                }
+                val m = Regex(
+                    """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html) ?: Regex(
+                    """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)
+                val raw = m?.groupValues?.get(1)?.trim().orEmpty()
+                if (raw.startsWith("http") &&
+                    !raw.contains("news.google", ignoreCase = true) &&
+                    !raw.contains("gstatic.com/gnews", ignoreCase = true)
+                ) {
+                    found = raw
+                }
+            }
+        } catch (_: Exception) {
+            // Leave blank so UI shows clean fallback badge
+        } finally {
+            conn?.disconnect()
+        }
+        ogImageCache.put(clean, found)
+        found
+    }
+
     /** Builds the user's personalized context query from explicit topic + saved interests + Memories. */
     fun buildPersonalizedNewsQuery(context: Context, explicitTopic: String = ""): String {
         val parts = mutableListOf<String>()
@@ -178,11 +341,26 @@ object GoogleServicesHelper {
         return parts.distinctBy { it.lowercase(Locale.US) }.take(4).joinToString(" OR ")
     }
 
-    /** Fetches live Google News / Discover headlines tailored to the user's own context! */
+    /**
+     * Fetches live news headlines tailored to the user's own context!
+     * Prefers Bing News RSS because it includes real thumbnails, article summaries, and direct publisher URLs;
+     * falls back to Google News RSS if Bing returns empty.
+     */
     suspend fun fetchTopNews(context: Context, topic: String = "", limit: Int = 8): List<FeedItem> =
         withContext(Dispatchers.IO) {
             val region = getNewsRegion(context).ifBlank { "US" }
             val effectiveQuery = buildPersonalizedNewsQuery(context, topic)
+            val bingQuery = effectiveQuery.replace(" OR ", " ").trim().ifBlank { "latest news" }
+            val bingEncoded = URLEncoder.encode(bingQuery, "UTF-8")
+            val bingItems = parseRssFeed(
+                "https://www.bing.com/news/search?q=$bingEncoded&format=rss&cc=$region",
+                defaultSource = "News",
+                limit = limit
+            )
+            if (bingItems.isNotEmpty()) {
+                val withThumbs = bingItems.count { it.thumbnailUrl.isNotBlank() }
+                if (withThumbs > 0 || effectiveQuery.isNotBlank()) return@withContext bingItems
+            }
             val urlStr = if (effectiveQuery.isBlank()) {
                 "https://news.google.com/rss?hl=en-$region&gl=$region&ceid=$region:en"
             } else {
@@ -407,17 +585,56 @@ object GoogleServicesHelper {
         }
     }
 
+    private fun extractVideoId(url: String): String {
+        Regex("""[?&]v=([A-Za-z0-9_-]{11})""").find(url)?.let { return it.groupValues[1] }
+        Regex("""youtu\.be/([A-Za-z0-9_-]{11})""").find(url)?.let { return it.groupValues[1] }
+        Regex("""/shorts/([A-Za-z0-9_-]{11})""").find(url)?.let { return it.groupValues[1] }
+        return ""
+    }
+
+    private fun normalizeNewsUrl(rawLink: String): String {
+        val clean = rawLink.trim()
+        if (clean.contains("bing.com/news/apiclick", ignoreCase = true)) {
+            Regex("""[?&]url=([^&]+)""").find(clean)?.groupValues?.get(1)?.let { enc ->
+                val decoded = runCatching { URLDecoder.decode(enc, "UTF-8") }.getOrNull().orEmpty()
+                if (decoded.startsWith("http://") || decoded.startsWith("https://")) return decoded
+            }
+        }
+        return clean
+    }
+
+    private fun normalizeThumbUrl(raw: String): String {
+        var clean = raw.trim()
+        if (clean.isBlank()) return ""
+        if (clean.startsWith("http://")) clean = "https://" + clean.removePrefix("http://")
+        if (!clean.startsWith("https://")) return ""
+        if (clean.contains("bing.com/th", ignoreCase = true) && !clean.contains("&w=")) {
+            clean += "&w=480&h=270&c=14"
+        }
+        return clean
+    }
+
+    private fun stripHtml(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            Html.fromHtml(raw, Html.FROM_HTML_MODE_COMPACT).toString()
+        }.getOrElse {
+            raw.replace(Regex("""<[^>]+>"""), " ")
+        }.replace(Regex("""\s+"""), " ").trim()
+    }
+
     private fun parseRssFeed(urlStr: String, defaultSource: String, limit: Int): List<FeedItem> {
         var conn: HttpURLConnection? = null
         val out = mutableListOf<FeedItem>()
         try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
                 connectTimeout = 9000
                 readTimeout = 9000
-                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
             }
             if (conn.responseCode !in 200..299) return emptyList()
-            val factory = XmlPullParserFactory.newInstance()
+            val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
             val parser = factory.newPullParser()
             parser.setInput(conn.inputStream, "UTF-8")
             var event = parser.eventType
@@ -426,31 +643,86 @@ object GoogleServicesHelper {
             var link = ""
             var source = ""
             var pub = ""
+            var desc = ""
+            var thumb = ""
+            var imageText = ""
             var tag = ""
             while (event != XmlPullParser.END_DOCUMENT && out.size < limit) {
                 when (event) {
                     XmlPullParser.START_TAG -> {
-                        tag = parser.name.orEmpty()
+                        tag = parser.name.orEmpty().substringAfter(':').lowercase(Locale.US)
                         if (tag == "item") {
-                            inItem = true; title = ""; link = ""; source = ""; pub = ""
+                            inItem = true; title = ""; link = ""; source = ""; pub = ""; desc = ""; thumb = ""; imageText = ""
+                        } else if (inItem) {
+                            when (tag) {
+                                "thumbnail" -> {
+                                    val u = parser.getAttributeValue(null, "url").orEmpty()
+                                    if (u.isNotBlank() && thumb.isBlank()) thumb = u
+                                }
+                                "content" -> {
+                                    val u = parser.getAttributeValue(null, "url").orEmpty()
+                                    val medium = parser.getAttributeValue(null, "medium").orEmpty()
+                                    val type = parser.getAttributeValue(null, "type").orEmpty()
+                                    val looksLikeImg = medium.equals("image", ignoreCase = true) ||
+                                        type.startsWith("image/", ignoreCase = true) ||
+                                        Regex("""\.(?:jpe?g|png|webp)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(u)
+                                    if (looksLikeImg && u.isNotBlank() && thumb.isBlank()) thumb = u
+                                }
+                                "enclosure" -> {
+                                    val u = parser.getAttributeValue(null, "url").orEmpty()
+                                    val type = parser.getAttributeValue(null, "type").orEmpty()
+                                    if (type.startsWith("image/", ignoreCase = true) && u.isNotBlank() && thumb.isBlank()) {
+                                        thumb = u
+                                    }
+                                }
+                            }
                         }
                     }
                     XmlPullParser.TEXT -> if (inItem) {
-                        val txt = parser.text.orEmpty().trim()
-                        if (txt.isNotEmpty()) when (tag) {
-                            "title" -> title += txt
-                            "link" -> link += txt
-                            "source" -> source += txt
-                            "pubDate" -> pub += txt
+                        val rawTxt = parser.text.orEmpty()
+                        if (rawTxt.isNotEmpty()) when (tag) {
+                            "title" -> title += rawTxt
+                            "link" -> link += rawTxt
+                            "source" -> source += rawTxt
+                            "pubdate" -> pub += rawTxt
+                            "description" -> desc += rawTxt
+                            "image" -> imageText += rawTxt
                         }
                     }
                     XmlPullParser.END_TAG -> {
-                        if (parser.name == "item" && inItem) {
+                        val endTag = parser.name.orEmpty().substringAfter(':').lowercase(Locale.US)
+                        if (endTag == "item" && inItem) {
                             inItem = false
-                            if (title.isNotBlank()) {
-                                val cleanTitle = title.substringBeforeLast(" - ").trim().ifBlank { title }
-                                val src = source.ifBlank { title.substringAfterLast(" - ", defaultSource) }
-                                out.add(FeedItem(cleanTitle, src.take(28), link.trim(), pub.take(22)))
+                            val rawTitle = title.trim()
+                            if (rawTitle.isNotBlank()) {
+                                val srcRaw = source.trim()
+                                val cleanTitle = if (srcRaw.isNotBlank() && rawTitle.endsWith(" - $srcRaw")) {
+                                    rawTitle.removeSuffix(" - $srcRaw").trim()
+                                } else {
+                                    rawTitle.substringBeforeLast(" - ").trim().ifBlank { rawTitle }
+                                }
+                                val src = srcRaw.ifBlank { rawTitle.substringAfterLast(" - ", defaultSource) }
+                                if (thumb.isBlank()) thumb = imageText.trim()
+                                if (thumb.isBlank() && desc.isNotBlank()) {
+                                    Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                                        .find(desc)?.groupValues?.get(1)?.let { thumb = it }
+                                }
+                                val rawSummary = stripHtml(desc)
+                                val summary = if (
+                                    rawSummary.equals(cleanTitle, ignoreCase = true) ||
+                                    (rawSummary.startsWith(cleanTitle, ignoreCase = true) && rawSummary.length < cleanTitle.length + src.length + 10)
+                                ) "" else rawSummary.take(320)
+                                out.add(
+                                    FeedItem(
+                                        title = cleanTitle,
+                                        source = src.take(28),
+                                        url = normalizeNewsUrl(link),
+                                        published = pub.trim().take(22),
+                                        thumbnailUrl = normalizeThumbUrl(thumb),
+                                        summary = summary,
+                                        isVideo = false
+                                    )
+                                )
                             }
                         }
                         tag = ""
@@ -489,26 +761,38 @@ object GoogleServicesHelper {
             var title = ""
             var link = ""
             var pub = ""
+            var videoId = ""
+            var thumb = ""
+            var desc = ""
             var tag = ""
             while (event != XmlPullParser.END_DOCUMENT && out.size < limit) {
                 when (event) {
                     XmlPullParser.START_TAG -> {
                         tag = parser.name.orEmpty().substringAfter(':')
                         if (tag == "entry") {
-                            inEntry = true; title = ""; link = ""; pub = ""
-                        } else if (tag == "link" && inEntry) {
+                            inEntry = true; title = ""; link = ""; pub = ""; videoId = ""; thumb = ""; desc = ""
+                        } else if (inEntry && tag == "link") {
+                            val rel = parser.getAttributeValue(null, "rel").orEmpty()
                             val href = parser.getAttributeValue(null, "href").orEmpty()
-                            if (href.isNotBlank()) link = href
+                            if (href.isNotBlank() && (rel.isBlank() || rel == "alternate" || link.isBlank())) {
+                                link = href
+                            }
+                        } else if (inEntry && tag == "thumbnail") {
+                            val u = parser.getAttributeValue(null, "url").orEmpty()
+                            if (u.isNotBlank()) thumb = u
                         }
                     }
                     XmlPullParser.TEXT -> {
-                        val txt = parser.text.orEmpty().trim()
+                        val rawTxt = parser.text.orEmpty()
+                        val txt = rawTxt.trim()
                         if (txt.isNotEmpty()) {
                             if (!inEntry && tag == "title") channelName = txt
                             else if (inEntry) when (tag) {
-                                "title" -> title += txt
+                                "title" -> title += rawTxt
                                 "published" -> pub += txt
                                 "name" -> channelName = txt
+                                "videoId" -> videoId += txt
+                                "description" -> desc += rawTxt
                             }
                         }
                     }
@@ -516,8 +800,27 @@ object GoogleServicesHelper {
                         val endTag = parser.name.orEmpty().substringAfter(':')
                         if (endTag == "entry" && inEntry) {
                             inEntry = false
-                            if (title.isNotBlank()) {
-                                out.add(FeedItem(title.trim(), channelName.take(28), link.trim(), pub.take(10)))
+                            val cleanTitle = title.trim()
+                            if (cleanTitle.isNotBlank()) {
+                                val finalVidId = videoId.trim().ifBlank { extractVideoId(link) }
+                                val finalLink = link.trim().ifBlank {
+                                    if (finalVidId.isNotBlank()) "https://www.youtube.com/watch?v=$finalVidId" else ""
+                                }
+                                val finalThumb = normalizeThumbUrl(thumb).ifBlank {
+                                    if (finalVidId.isNotBlank()) "https://i.ytimg.com/vi/$finalVidId/hqdefault.jpg" else ""
+                                }
+                                val cleanSummary = desc.replace(Regex("""\s+"""), " ").trim().take(280)
+                                out.add(
+                                    FeedItem(
+                                        title = cleanTitle,
+                                        source = channelName.trim().take(28),
+                                        url = finalLink,
+                                        published = pub.trim().take(10),
+                                        thumbnailUrl = finalThumb,
+                                        summary = cleanSummary,
+                                        isVideo = true
+                                    )
+                                )
                             }
                         }
                         tag = ""

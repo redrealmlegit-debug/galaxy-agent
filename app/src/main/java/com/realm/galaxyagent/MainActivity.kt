@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -123,6 +124,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -395,6 +397,10 @@ class MainActivity : FragmentActivity() {
         var newsRegion by remember { mutableStateOf(GoogleServicesHelper.getNewsRegion(context)) }
         var newsTopics by remember { mutableStateOf(GoogleServicesHelper.getNewsTopics(context)) }
         var newsUseMemory by remember { mutableStateOf(GoogleServicesHelper.isNewsUsingMemory(context)) }
+        var newsTapDetails by remember { mutableStateOf(GoogleServicesHelper.isNewsTapShowsDetails(context)) }
+        var newsItems by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
+        var ytItems by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
+        var selectedNewsItem by remember { mutableStateOf<FeedItem?>(null) }
         var feedPreview by remember { mutableStateOf("") }
 
         val expressiveColors = rememberExpressiveColors(expressivePalette, context)
@@ -921,12 +927,11 @@ class MainActivity : FragmentActivity() {
                 appendLog(msg)
                 if (ok) {
                     val (vids, errs) = GoogleServicesHelper.fetchYouTubeSubscriptionsDetailed(context)
+                    ytItems = vids
                     feedPreview = buildString {
                         append("✓ ").append(msg)
-                        if (vids.isNotEmpty()) {
-                            append("\n\nLatest videos:\n")
-                            append(vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n"))
-                        }
+                        if (vids.isNotEmpty()) append(" • Loaded ${vids.size} videos below")
+                        else append(" • No videos returned yet")
                         if (errs.isNotEmpty()) {
                             append("\n\nIssues:\n• ")
                             append(errs.joinToString("\n• "))
@@ -3835,6 +3840,15 @@ class MainActivity : FragmentActivity() {
                                         newsUseMemory = it
                                         GoogleServicesHelper.setNewsUsingMemory(context, it)
                                     }
+                                    SettingSwitchRow(
+                                        "Show details instead of opening site",
+                                        if (newsTapDetails) "Tapping a news card opens an in-app preview with thumbnail & summary"
+                                        else "Tapping a news card opens the full website directly",
+                                        newsTapDetails
+                                    ) {
+                                        newsTapDetails = it
+                                        GoogleServicesHelper.setNewsTapShowsDetails(context, it)
+                                    }
                                     val activeCtx = remember(newsTopics, newsUseMemory, memories.size) {
                                         GoogleServicesHelper.buildPersonalizedNewsQuery(context)
                                     }
@@ -3859,18 +3873,39 @@ class MainActivity : FragmentActivity() {
                                         onClick = {
                                             scope.launch {
                                                 feedPreview = "Loading your personalized news..."
-                                                val items = GoogleServicesHelper.fetchTopNews(context, limit = 6)
-                                                feedPreview = if (items.isEmpty()) "No headlines loaded — check internet."
-                                                else items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
+                                                val items = GoogleServicesHelper.fetchTopNews(context, limit = 8)
+                                                newsItems = items
+                                                feedPreview = if (items.isEmpty()) "No headlines loaded — check internet." else ""
                                             }
                                         }
                                     ) { Text("Test My News Feed", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    if (newsItems.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            newsItems.forEach { item ->
+                                                FeedItemCard(
+                                                    item = item,
+                                                    accent = FrostedTokens.CyanAccent,
+                                                    badgeText = if (newsTapDetails) "Details" else "Open ↗",
+                                                    onClick = {
+                                                        if (newsTapDetails) {
+                                                            selectedNewsItem = item
+                                                        } else {
+                                                            val opened = GoogleServicesHelper.openUrlInBrowser(context, item.url)
+                                                            if (!opened) {
+                                                                Toast.makeText(context, "Couldn't open article link", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 SettingsSectionHeader("▶", "YouTube Feed (Super Easy)")
                                 FrostedSurfaceCard(accentColor = FrostedTokens.RedAccent, lightweight = lightweightGlass, revealIndex = 2) {
                                     Text(
-                                        "How to add any channel in 5 seconds:\n• In YouTube, tap Share → Galaxy Agent on ANY channel OR video!\n• Or type an @handle (like @MKBHD) or paste a link.\n• Or tap a starter button below.",
+                                        "How to add any channel in 5 seconds:\n• In YouTube, tap Share → Galaxy Agent on ANY channel OR video!\n• Or type an @handle (like @MKBHD) or paste a link.\n• Tap any video card to copy its link & open in YouTube Morphe.",
                                         color = FrostedTokens.TextMuted,
                                         fontSize = 11.sp
                                     )
@@ -3898,12 +3933,9 @@ class MainActivity : FragmentActivity() {
                                             scope.launch {
                                                 feedPreview = "Resolving channels & fetching latest videos..."
                                                 val (vids, errs) = GoogleServicesHelper.fetchYouTubeSubscriptionsDetailed(context)
+                                                ytItems = vids
                                                 feedPreview = buildString {
-                                                    if (vids.isNotEmpty()) {
-                                                        append(vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n"))
-                                                    } else {
-                                                        append("No videos loaded yet.")
-                                                    }
+                                                    if (vids.isEmpty()) append("No videos loaded yet.")
                                                     if (errs.isNotEmpty()) {
                                                         if (isNotEmpty()) append("\n\n")
                                                         append("Issues:\n• ")
@@ -3913,6 +3945,28 @@ class MainActivity : FragmentActivity() {
                                             }
                                         }
                                     ) { Text("Load Latest Videos", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                    if (ytItems.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            ytItems.take(12).forEach { item ->
+                                                FeedItemCard(
+                                                    item = item,
+                                                    accent = FrostedTokens.RedAccent,
+                                                    badgeText = "▶ Morphe",
+                                                    onClick = {
+                                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                        cb.setPrimaryClip(ClipData.newPlainText("YouTube link", item.url))
+                                                        val launched = GoogleServicesHelper.openInYouTubeMorphe(context, item.url)
+                                                        val toastMsg = if (launched != null) {
+                                                            "Copied link & opening in $launched"
+                                                        } else {
+                                                            "Copied link (no video app found)"
+                                                        }
+                                                        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (feedPreview.isNotBlank()) {
                                         Surface(color = Color(0x44000000), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Text(feedPreview, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
@@ -3998,6 +4052,88 @@ class MainActivity : FragmentActivity() {
                             BackupManager.markDirty(context)
                             Toast.makeText(context, if (githubTokenText.isBlank()) "Access token cleared" else "Access token saved", Toast.LENGTH_SHORT).show()
                         }) { Text("Save") }
+                    }
+                )
+            }
+
+            selectedNewsItem?.let { article ->
+                var detailBmp by remember(article.url, article.thumbnailUrl) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(article.url, article.thumbnailUrl) {
+                    val direct = article.thumbnailUrl.ifBlank {
+                        GoogleServicesHelper.resolveArticleOgImage(article.url)
+                    }
+                    if (direct.isNotBlank()) {
+                        detailBmp = GoogleServicesHelper.loadThumbnail(direct)
+                    }
+                }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { selectedNewsItem = null },
+                    containerColor = Color(0xFF0E1422),
+                    title = {
+                        Text(
+                            article.title,
+                            color = FrostedTokens.TextHigh,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    text = {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
+                            detailBmp?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = article.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(160.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(14.dp))
+                                )
+                            }
+                            Text(
+                                buildString {
+                                    append(article.source)
+                                    if (article.published.isNotBlank()) append(" • ${article.published}")
+                                },
+                                color = FrostedTokens.CyanAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                article.summary.ifBlank { "No preview summary provided by this publisher. Tap \"Open Full Site\" to read the full article." },
+                                color = FrostedTokens.TextHigh,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = {
+                                copyToClipboard("article link", article.url)
+                            }) { Text("Copy Link", color = FrostedTokens.CyanAccent, fontSize = 12.sp) }
+                            TextButton(onClick = { selectedNewsItem = null }) {
+                                Text("Close", color = FrostedTokens.TextMuted, fontSize = 12.sp)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black),
+                            onClick = {
+                                val opened = GoogleServicesHelper.openUrlInBrowser(context, article.url)
+                                if (!opened) {
+                                    Toast.makeText(context, "Couldn't open article link", Toast.LENGTH_SHORT).show()
+                                }
+                                selectedNewsItem = null
+                            }
+                        ) { Text("Open Full Site", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 )
             }
@@ -4334,6 +4470,115 @@ class MainActivity : FragmentActivity() {
                     fontSize = (sizeDp * 0.42f).sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+    }
+
+    @Composable
+    private fun FeedItemCard(
+        item: FeedItem,
+        accent: Color,
+        badgeText: String,
+        onClick: () -> Unit
+    ) {
+        var thumbBmp by remember(item.url, item.thumbnailUrl) { mutableStateOf<Bitmap?>(null) }
+        LaunchedEffect(item.url, item.thumbnailUrl, item.isVideo) {
+            val resolvedUrl = item.thumbnailUrl.ifBlank {
+                if (!item.isVideo) GoogleServicesHelper.resolveArticleOgImage(item.url) else ""
+            }
+            if (resolvedUrl.isNotBlank()) {
+                thumbBmp = GoogleServicesHelper.loadThumbnail(resolvedUrl)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x55000000))
+                .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(104.dp)
+                    .height(62.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.14f))
+                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = thumbBmp
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (item.isVideo) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xB3000000)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("▶", color = Color.White, fontSize = 10.sp)
+                        }
+                    }
+                } else {
+                    Text(
+                        if (item.isVideo) "▶" else "📰",
+                        color = accent,
+                        fontSize = 18.sp
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    item.title,
+                    color = FrostedTokens.TextHigh,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        buildString {
+                            append(item.source)
+                            if (item.published.isNotBlank()) append(" • ${item.published.take(16)}")
+                        },
+                        color = FrostedTokens.TextMuted,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    )
+                    Surface(
+                        color = accent.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            badgeText,
+                            color = accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }
