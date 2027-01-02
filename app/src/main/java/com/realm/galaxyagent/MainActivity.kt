@@ -1916,12 +1916,12 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 if (isWideFold) {
                                     // Unfolded Foldable / Tablet: WhatsApp-Web-style persistent left menu pane!
-                                    FrostedSurfaceCard(
-                                        accentColor = expressiveColors.primary,
-                                        lightweight = lightweightGlass,
-                                        revealIndex = 0,
-                                        modifier = Modifier.weight(0.36f)
-                                    ) {
+                                    Box(modifier = Modifier.weight(0.36f)) {
+                                        FrostedSurfaceCard(
+                                            accentColor = expressiveColors.primary,
+                                            lightweight = lightweightGlass,
+                                            revealIndex = 0
+                                        ) {
                                         Text("Settings", color = FrostedTokens.TextHigh, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                         SettingsPage.values().filter { it != SettingsPage.HUB }.forEach { p ->
                                             val sel = settingsPage == p
@@ -1940,6 +1940,7 @@ class MainActivity : FragmentActivity() {
                                             }
                                         }
                                     }
+                                    } // end sidebar Box
                                 }
                                 Column(
                                     modifier = Modifier

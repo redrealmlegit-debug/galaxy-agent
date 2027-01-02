@@ -1385,7 +1385,7 @@ class AgentExecutor(
                                         subtitle = entry.typesLabel,
                                         accentColor = entry.colorHex,
                                         bitmap = entry.bitmap,
-                                        sourceUrl = "https://www.pokemon.com/us/pokedex/${entry.name.lowercase()}",
+                                        sourceUrl = "https://www.pokemon.com/us/pokedex/${entry.displayName.lowercase()}",
                                         transparentFriendly = true
                                     )
                                 )

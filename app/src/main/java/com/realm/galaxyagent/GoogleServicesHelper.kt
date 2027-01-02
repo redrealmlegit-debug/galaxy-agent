@@ -49,7 +49,9 @@ object GoogleServicesHelper {
             val pm = context.packageManager
             val info = pm.getPackageInfo("com.google.android.gms", 0)
             gmsInstalled = true
-            val appLabel = pm.getApplicationLabel(info.applicationInfo).toString().lowercase(Locale.US)
+            val appLabel = info.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
+                .orEmpty()
+                .lowercase(Locale.US)
             isMicroG = appLabel.contains("microg") || appLabel.contains("vanced") || appLabel.contains("revanced") ||
                 runCatching { pm.getPackageInfo("app.revanced.android.gms", 0); true }.getOrDefault(false) ||
                 runCatching { pm.getPackageInfo("org.microg.gms.droidguard", 0); true }.getOrDefault(false)
