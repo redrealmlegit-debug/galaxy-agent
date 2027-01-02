@@ -42,7 +42,10 @@ Control apps, run multi-step workflows, bulk drag-select photos, grind games inf
 | **Samsung Modes & Routines Ready** | Exported broadcast receiver (`com.realm.galaxyagent.ACTION_RUN_TASK`) lets Routines, Tasker, MacroDroid, or ADB kick off tasks or Game Mode. |
 | **Smart App Launching** | Launches real apps (e.g. Samsung Gallery `com.sec.android.gallery3d`, **Poweramp** for music playback, VidMate, Modes & Routines) while filtering out home-screen Gemini/search widgets, with Samsung Finder fallback. |
 | **6 AI Backends** | Switch seamlessly between **Gemini**, **OpenAI**, **Claude**, **OpenRouter**, **Ollama**, and **Local OpenAI-compatible / GGUF** endpoints with separate persisted keys. |
-| **In-App GitHub Self-Updater** | Check for updates directly, enable Auto Update on launch, and install updates in-place via `PackageInstaller.Session` with consistent CI signing. |
+| **In-App GitHub Self-Updater** | Pre-release toggle, **Wi-Fi-only automatic downloads**, optional **GitHub access token**, and in-place installs via `PackageInstaller.Session`. |
+| **Clean Searchable Settings Hub** | Uncluttered grouped menus (**General**, **Automation & AI**, **Updates**, **Backup**) with live search, **Visuals** customization, and locked **Developer** options. |
+| **Encrypted App Lock** | Knox Vault / StrongBox hardware-backed AES-256-GCM credentials (**PIN** with optional **digit scrambler**, **Password**, or custom **2×2–7×7 Pattern** incl. **3×5**), optional **Face-only / Fingerprint-only / Both** biometric convenience, and **Forgot Password** recovery. |
+| **Backup & Restore** | Export/Import settings as JSON, automatic backups on exit (newest 5 kept, On change / Daily / Weekly), and an **Include API keys** toggle (lock secrets never exported). |
 | **AMOLED Frosted-Glass UI** | Pitch-black OLED palette, translucent frosted cards with 1dp specular edge highlights, GPU-friendly spring motion, floating Home/Settings dock, and a **Lightweight Visual Mode** toggle. |
 
 ---

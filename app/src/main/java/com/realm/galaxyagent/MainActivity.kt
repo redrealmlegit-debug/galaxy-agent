@@ -20,6 +20,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -150,6 +151,19 @@ private enum class AppTab(val label: String) {
     SETTINGS("Settings")
 }
 
+private enum class SettingsPage(val title: String) {
+    HUB("Settings"),
+    VISUALS("Visuals"),
+    SECURITY("Security"),
+    DEVELOPER("Developer"),
+    AI_PROVIDERS("AI Providers"),
+    PERMISSIONS("Permissions"),
+    AUTOMATION("Voice & Live"),
+    MEMORY_TASKS("Memory & Tasks"),
+    UPDATES("Updates"),
+    BACKUP("Backup & Restore")
+}
+
 class MainActivity : FragmentActivity() {
 
     companion object {
@@ -217,6 +231,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         wentToBackground = true
+        runCatching { BackupManager.maybeRunAutoBackup(this) }
     }
 
     override fun onResume() {
@@ -307,10 +322,31 @@ class MainActivity : FragmentActivity() {
         var uiScale by remember { mutableFloatStateOf(FontManager.getSavedUiScale(context)) }
         val touchRippleState = remember { TouchRippleState() }
 
-        // App Lock & Biometrics state
+        // Settings Hub navigation & search
+        var settingsPage by remember { mutableStateOf(SettingsPage.HUB) }
+        var settingsSearchOpen by remember { mutableStateOf(false) }
+        var settingsQuery by remember { mutableStateOf("") }
+
+        // App Lock, Knox Encryption & Biometrics state
         var appLockMode by remember { mutableStateOf(AppLockManager.getMode(context)) }
+        var bioConvenience by remember { mutableStateOf(AppLockManager.getBioConvenience(context)) }
+        var scramblePin by remember { mutableStateOf(AppLockManager.isScramblePin(context)) }
+        var patternRows by remember { mutableIntStateOf(AppLockManager.getPatternRows(context)) }
+        var patternCols by remember { mutableIntStateOf(AppLockManager.getPatternCols(context)) }
         var lockOnBg by remember { mutableStateOf(AppLockManager.getLockOnBackground(context)) }
         var pendingLockSetupMode by remember { mutableStateOf<AppLockMode?>(null) }
+
+        // Updates extras (Pre-release, Wi-Fi only, Access Token)
+        var preReleaseUpdates by remember { mutableStateOf(appUpdater.prereleaseEnabled()) }
+        var wifiOnlyUpdates by remember { mutableStateOf(appUpdater.wifiOnlyEnabled()) }
+        var githubTokenText by remember { mutableStateOf(appUpdater.githubToken()) }
+        var showTokenDialog by remember { mutableStateOf(false) }
+
+        // Backup & Restore state
+        var autoBackupEnabled by remember { mutableStateOf(BackupManager.isAutoEnabled(context)) }
+        var backupFreq by remember { mutableStateOf(BackupManager.getFrequency(context)) }
+        var backupIncludeKeys by remember { mutableStateOf(BackupManager.includeApiKeys(context)) }
+        var lastBackupLabel by remember { mutableStateOf(BackupManager.lastBackupLabel(context)) }
 
         // Power-user Developer Options & Wireless Debugging state (locked by default!)
         var devUnlocked by remember { mutableStateOf(DeveloperOptionsManager.isUnlocked(context)) }
@@ -537,6 +573,7 @@ class MainActivity : FragmentActivity() {
                 .putString(FontManager.PREF_CUSTOM_FONT_PATH, customFontPath)
                 .putFloat(FontManager.PREF_UI_SCALE, uiScale)
                 .apply()
+            BackupManager.markDirty(context)
             if (showFeedback) {
                 appendLog("Saved settings (provider=${llmMode.displayName}, model=${currentModel(llmMode)})")
                 Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
@@ -577,7 +614,12 @@ class MainActivity : FragmentActivity() {
                 availableUpdate = res.info?.takeIf { it.isNewer }
                 appendLog(res.message)
                 if (triggerAutoInstall && res.success && res.info?.isNewer == true) {
-                    installUpdate(res.info)
+                    if (appUpdater.wifiOnlyEnabled() && !appUpdater.isOnUnmeteredWifi()) {
+                        updateStatus = "${res.info.tagName} available — waiting for Wi-Fi"
+                        appendLog("Skipped auto-download (Wi-Fi only enabled)")
+                    } else {
+                        installUpdate(res.info)
+                    }
                 }
             }
         }
@@ -642,6 +684,48 @@ class MainActivity : FragmentActivity() {
             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cb.setPrimaryClip(ClipData.newPlainText(label, text))
             Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
+        }
+
+        val backupExportLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.CreateDocument("application/json")
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) { BackupManager.exportToUri(context, uri) }
+                lastBackupLabel = BackupManager.lastBackupLabel(context)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                appendLog((if (ok) "Backup: " else "Error: ") + msg)
+            }
+        }
+
+        val backupImportLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) { BackupManager.importFromUri(context, uri) }
+                if (ok) {
+                    // Refresh live UI state immediately from restored prefs!
+                    expressivePalette = runCatching { ExpressivePalette.valueOf(prefs.getString(PREF_EXPRESSIVE_PALETTE, "") ?: "") }.getOrDefault(expressivePalette)
+                    cardStyle = runCatching { CardStyleMode.valueOf(prefs.getString(PREF_CARD_STYLE, "") ?: "") }.getOrDefault(cardStyle)
+                    gradientPreset = runCatching { GradientPreset.valueOf(prefs.getString(PREF_GRADIENT_PRESET, "") ?: "") }.getOrDefault(gradientPreset)
+                    showOutlines = prefs.getBoolean(PREF_SHOW_OUTLINES, showOutlines)
+                    topBarBlur = prefs.getBoolean(PREF_TOP_BAR_BLUR, topBarBlur)
+                    bgAnimation = runCatching { BgAnimationType.valueOf(prefs.getString(PREF_BG_ANIMATION, "") ?: "") }.getOrDefault(bgAnimation)
+                    parallaxEnabled = prefs.getBoolean(PREF_PARALLAX, parallaxEnabled)
+                    appFontChoice = FontManager.getSavedFontChoice(context)
+                    customFontPath = FontManager.getSavedCustomFontPath(context)
+                    uiScale = FontManager.getSavedUiScale(context)
+                    preReleaseUpdates = appUpdater.prereleaseEnabled()
+                    wifiOnlyUpdates = appUpdater.wifiOnlyEnabled()
+                    autoBackupEnabled = BackupManager.isAutoEnabled(context)
+                    backupFreq = BackupManager.getFrequency(context)
+                    backupIncludeKeys = BackupManager.includeApiKeys(context)
+                    GalaxyWidgetProvider.updateAllWidgets(context)
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                appendLog((if (ok) "Restore: " else "Error: ") + msg)
+            }
         }
 
         val fontImportLauncher = rememberLauncherForActivityResult(
@@ -1668,6 +1752,261 @@ class MainActivity : FragmentActivity() {
                             }
                         } else {
                             // ===== SETTINGS SECTION =====
+                            BackHandler(enabled = pagerState.currentPage == AppTab.SETTINGS.ordinal && settingsPage != SettingsPage.HUB) {
+                                settingsPage = SettingsPage.HUB
+                            }
+                            if (settingsPage != SettingsPage.HUB) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { settingsPage = SettingsPage.HUB }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(expressiveColors.primary.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("←", color = expressiveColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(settingsPage.title, color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("Back to Settings", color = FrostedTokens.TextMuted, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+
+                            if (settingsPage == SettingsPage.HUB) {
+                                val q = settingsQuery.trim().lowercase(Locale.ROOT)
+                                fun match(vararg terms: String): Boolean =
+                                    q.isEmpty() || terms.any { it.lowercase(Locale.ROOT).contains(q) }
+
+                                // Top Settings Header with Search toggle (Photo 1)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Settings", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                        Text("v${appUpdater.installedVersionName()} • Clean modular menus", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(if (settingsSearchOpen) expressiveColors.primary.copy(alpha = 0.24f) else Color(0x1CFFFFFF))
+                                            .border(1.dp, if (settingsSearchOpen) expressiveColors.primary else Color(0x28FFFFFF), CircleShape)
+                                            .clickable {
+                                                settingsSearchOpen = !settingsSearchOpen
+                                                if (!settingsSearchOpen) settingsQuery = ""
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(if (settingsSearchOpen) "✕" else "🔍", fontSize = 14.sp)
+                                    }
+                                }
+
+                                if (settingsSearchOpen) {
+                                    OutlinedTextField(
+                                        value = settingsQuery,
+                                        onValueChange = { settingsQuery = it },
+                                        placeholder = { Text("Search visuals, lock, backup, updates...") },
+                                        singleLine = true,
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(18.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+
+                                // GENERAL (Photo 1)
+                                val showVisuals = match("visuals", "theme", "font", "comic sans", "icon", "pill", "blur", "animation", "snow", "space", "shapes", "ui scale")
+                                val showSecurity = match("security", "lock", "pin", "scramble", "password", "pattern", "face", "fingerprint", "biometric", "knox", "forgot")
+                                val showVoiceLive = match("voice", "live", "vision", "screenshot", "hindi", "wispr", "unlimited", "steps", "overlay")
+                                if (showVisuals || showSecurity || showVoiceLive) {
+                                    SettingsSectionHeader("⚙", "General")
+                                    FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
+                                        if (showVisuals) {
+                                            SettingsMenuRow(
+                                                glyph = "✦",
+                                                title = "Visuals",
+                                                subtitle = "${expressivePalette.displayName} • ${bgAnimation.displayName} • Fonts & Icons",
+                                                onClick = { settingsPage = SettingsPage.VISUALS }
+                                            )
+                                        }
+                                        if (showVisuals && (showSecurity || showVoiceLive)) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showSecurity) {
+                                            SettingsMenuRow(
+                                                glyph = "🛡",
+                                                title = "Security",
+                                                subtitle = when {
+                                                    appLockMode == AppLockMode.OFF -> "Off — PIN, Password, Pattern & Biometric"
+                                                    appLockMode == AppLockMode.PATTERN -> "Pattern ${patternRows}×${patternCols}${if (bioConvenience != BiometricConvenience.NONE) " + ${bioConvenience.displayName}" else ""}"
+                                                    else -> "${appLockMode.displayName}${if (bioConvenience != BiometricConvenience.NONE) " + ${bioConvenience.displayName}" else ""}"
+                                                },
+                                                badge = if (appLockMode != AppLockMode.OFF) "ON" else null,
+                                                badgeColor = FrostedTokens.MintAccent,
+                                                onClick = { settingsPage = SettingsPage.SECURITY }
+                                            )
+                                        }
+                                        if (showSecurity && showVoiceLive) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showVoiceLive) {
+                                            SettingsMenuRow(
+                                                glyph = "◉",
+                                                title = "Voice & Live",
+                                                subtitle = "Screenshots, ${if (unlimitedSteps) "Unlimited steps" else "60 steps"}, Hindi & Wispr Flow",
+                                                onClick = { settingsPage = SettingsPage.AUTOMATION }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // AUTOMATION & AI
+                                val showAi = match("ai", "providers", "gemini", "openai", "claude", "openrouter", "ollama", "local", "model", "api key")
+                                val showPerms = match("permissions", "accessibility", "draw over", "battery", "install", "notification", "live chip")
+                                val showMemory = match("memory", "tasks", "schedule", "routine", "modes", "samsung", "remember")
+                                val showDev = match("developer", "adb", "wireless", "debugging", "power user", "verbose")
+                                if (showAi || showPerms || showMemory || showDev) {
+                                    SettingsSectionHeader("◈", "Automation & AI")
+                                    FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 1) {
+                                        if (showAi) {
+                                            SettingsMenuRow(
+                                                glyph = "✧",
+                                                title = "AI Providers",
+                                                subtitle = "${llmMode.displayName} • ${currentModel(llmMode)}",
+                                                onClick = { settingsPage = SettingsPage.AI_PROVIDERS }
+                                            )
+                                        }
+                                        if (showAi && (showPerms || showMemory || showDev)) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showPerms) {
+                                            SettingsMenuRow(
+                                                glyph = "✓",
+                                                title = "Permissions",
+                                                subtitle = if (accConnected) "Accessibility connected • Overlay & Battery" else "Accessibility needed — tap to configure",
+                                                badge = if (!accConnected) "ACTION" else null,
+                                                badgeColor = FrostedTokens.AmberAccent,
+                                                onClick = { settingsPage = SettingsPage.PERMISSIONS }
+                                            )
+                                        }
+                                        if (showPerms && (showMemory || showDev)) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showMemory) {
+                                            SettingsMenuRow(
+                                                glyph = "◷",
+                                                title = "Memory & Tasks",
+                                                subtitle = "${memories.size} memories • ${scheduledTasks.size} scheduled • Modes & Routines",
+                                                onClick = { settingsPage = SettingsPage.MEMORY_TASKS }
+                                            )
+                                        }
+                                        if (showMemory && showDev) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showDev) {
+                                            SettingsMenuRow(
+                                                glyph = "</>",
+                                                title = "Developer",
+                                                subtitle = if (devUnlocked) "Wireless Debugging & verbose diagnostics" else "Locked — warning required to unlock power tools",
+                                                badge = if (!devUnlocked) "LOCKED" else "ON",
+                                                badgeColor = if (!devUnlocked) FrostedTokens.AmberAccent else FrostedTokens.GreenAccent,
+                                                onClick = { settingsPage = SettingsPage.DEVELOPER }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // UPDATES (Photo 2)
+                                val showPreRel = match("updates", "pre-release", "prerelease", "beta", "early")
+                                val showAutoUpd = match("updates", "automatic", "wifi", "wi-fi", "download")
+                                val showTokens = match("updates", "access", "token", "github", "private", "pull request")
+                                val showCheckUpd = match("updates", "check", "install", "version", "release")
+                                if (showPreRel || showAutoUpd || showTokens || showCheckUpd) {
+                                    SettingsSectionHeader("↻", "Updates")
+                                    FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 2) {
+                                        if (showPreRel) {
+                                            SettingsMenuRow(
+                                                glyph = "★",
+                                                title = "Pre-release updates",
+                                                subtitle = "Early access to new Galaxy Agent versions",
+                                                trailingSwitch = preReleaseUpdates,
+                                                onToggle = {
+                                                    preReleaseUpdates = it
+                                                    appUpdater.setPrereleaseEnabled(it)
+                                                    BackupManager.markDirty(context)
+                                                }
+                                            )
+                                        }
+                                        if (showPreRel && (showAutoUpd || showTokens || showCheckUpd)) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showAutoUpd) {
+                                            SettingsMenuRow(
+                                                glyph = "↻",
+                                                title = "Automatic updates",
+                                                subtitle = when {
+                                                    autoUpdate && wifiOnlyUpdates -> "Download on Wi-Fi only"
+                                                    autoUpdate -> "Enabled on any network"
+                                                    wifiOnlyUpdates -> "Off (Wi-Fi only when enabled)"
+                                                    else -> "Off — tap to configure"
+                                                },
+                                                onClick = { settingsPage = SettingsPage.UPDATES }
+                                            )
+                                        }
+                                        if (showAutoUpd && (showTokens || showCheckUpd)) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showTokens) {
+                                            SettingsMenuRow(
+                                                glyph = "🔑",
+                                                title = "Access tokens",
+                                                subtitle = "Unlocks pre-release sources & private repositories",
+                                                badge = if (githubTokenText.isNotBlank()) "SET" else null,
+                                                badgeColor = FrostedTokens.GreenAccent,
+                                                onClick = { showTokenDialog = true }
+                                            )
+                                        }
+                                        if (showTokens && showCheckUpd) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        }
+                                        if (showCheckUpd) {
+                                            SettingsMenuRow(
+                                                glyph = "↓",
+                                                title = "Check for updates",
+                                                subtitle = updateStatus,
+                                                badge = availableUpdate?.let { "NEW" },
+                                                badgeColor = FrostedTokens.GreenAccent,
+                                                onClick = { settingsPage = SettingsPage.UPDATES }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // BACKUP (Photo 3)
+                                if (match("backup", "restore", "export", "import", "json", "auto backup")) {
+                                    SettingsSectionHeader("☁", "Backup")
+                                    FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                                        SettingsMenuRow(
+                                            glyph = "⇄",
+                                            title = "Backup & Restore",
+                                            subtitle = "Last backup: $lastBackupLabel • ${backupFreq.displayName}",
+                                            onClick = { settingsPage = SettingsPage.BACKUP }
+                                        )
+                                    }
+                                }
+                            } // end HUB
+
+                            if (settingsPage == SettingsPage.VISUALS) {
                             // ===== VISUALS CATEGORY (ALL visual customization in one place!) =====
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -2069,10 +2408,40 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
-                            // 5) Security & App Lock (Fingerprint only, Face+Fingerprint, PIN, Password, Pattern!)
+                            } // end VISUALS
+
+                            if (settingsPage == SettingsPage.SECURITY) {
+                            // 5) Security & App Lock (Primary Credential + Biometric Convenience + Knox/Keystore + 2x2..7x7 Pattern + Scramble PIN!)
+                            val knoxBadge = remember(appLockMode) { AppLockManager.protectionBadge(context) }
+                            val hasRecovery = remember(appLockMode) { AppLockManager.hasRecovery(context) }
+                            val secQ = remember(appLockMode) { AppLockManager.getSecurityQuestion(context) }
+                            val hasFaceHw = remember { AppLockManager.hasFaceHardware(context) }
+
                             FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 0) {
-                                Text("Security & App Lock", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text("Choose Fingerprint only (no Face), Face & Fingerprint, PIN, Password, or 3×3 Pattern.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Security & App Lock", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Surface(
+                                        color = FrostedTokens.MintAccent.copy(alpha = 0.18f),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.border(0.8.dp, FrostedTokens.MintAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                    ) {
+                                        Text(
+                                            knoxBadge,
+                                            color = FrostedTokens.MintAccent,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "Your PIN, Password, or Pattern is always the encrypted primary lock. Biometric is an optional fast convenience layer on top.",
+                                    color = FrostedTokens.TextMuted,
+                                    fontSize = 11.sp
+                                )
+
+                                // Primary Credential Grid
+                                Text("Primary Lock Credential", color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 val lockRows = remember { AppLockMode.values().toList().chunked(2) }
                                 lockRows.forEach { pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2096,24 +2465,6 @@ class MainActivity : FragmentActivity() {
                                                                 appUnlocked.value = true
                                                                 Toast.makeText(context, "App Lock turned off", Toast.LENGTH_SHORT).show()
                                                             }
-                                                            AppLockMode.FINGERPRINT_ONLY -> {
-                                                                if (!AppLockManager.canUseFingerprintOnly(context)) {
-                                                                    Toast.makeText(context, "No Class-3 Fingerprint enrolled in Android Settings", Toast.LENGTH_LONG).show()
-                                                                } else {
-                                                                    appLockMode = mode
-                                                                    AppLockManager.setMode(context, mode)
-                                                                    Toast.makeText(context, "Fingerprint-only lock enabled (Face disabled)", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                            }
-                                                            AppLockMode.FACE_AND_FINGERPRINT -> {
-                                                                if (!AppLockManager.canUseFaceAndFingerprint(context)) {
-                                                                    Toast.makeText(context, "No biometric (Face/Fingerprint) enrolled in Android Settings", Toast.LENGTH_LONG).show()
-                                                                } else {
-                                                                    appLockMode = mode
-                                                                    AppLockManager.setMode(context, mode)
-                                                                    Toast.makeText(context, "Face & Fingerprint lock enabled", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                            }
                                                             AppLockMode.PIN, AppLockMode.PASSWORD, AppLockMode.PATTERN -> {
                                                                 pendingLockSetupMode = mode
                                                             }
@@ -2129,16 +2480,141 @@ class MainActivity : FragmentActivity() {
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
+
                                 if (appLockMode != AppLockMode.OFF) {
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+
+                                    // Biometric Convenience Layer
+                                    Text("Biometric Convenience", color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    val bioRows = remember { BiometricConvenience.values().toList().chunked(2) }
+                                    bioRows.forEach { pair ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            pair.forEach { bio ->
+                                                val sel = bioConvenience == bio
+                                                Surface(
+                                                    color = if (sel) expressiveColors.primary.copy(alpha = 0.24f) else Color(0x1CFFFFFF),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .border(
+                                                            width = if (sel) 1.5.dp else 1.dp,
+                                                            color = if (sel) expressiveColors.primary else Color(0x28FFFFFF),
+                                                            shape = RoundedCornerShape(14.dp)
+                                                        )
+                                                        .clickable {
+                                                            if (bio == BiometricConvenience.NONE || AppLockManager.canUseBiometric(context, bio)) {
+                                                                bioConvenience = bio
+                                                                AppLockManager.setBioConvenience(context, bio)
+                                                                Toast.makeText(context, "Biometric: ${bio.displayName}", Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                Toast.makeText(context, "${bio.displayName} is not enrolled in Android Settings", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                ) {
+                                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                        Text(bio.displayName, color = if (sel) expressiveColors.primary else FrostedTokens.TextHigh, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Text(bio.subtitle, color = FrostedTokens.TextMuted, fontSize = 9.sp, maxLines = 2)
+                                                    }
+                                                }
+                                            }
+                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                    if (bioConvenience == BiometricConvenience.FACE_ONLY) {
+                                        Text(
+                                            if (hasFaceHw) "Face unlock preferred. Android's system prompt governs whether fallback biometrics are shown."
+                                            else "Note: Face hardware flag not reported by device; Galaxy Agent uses Class-2 biometric prompt where Face unlock is supported.",
+                                            color = FrostedTokens.AmberAccent,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+
+                                    // PIN Digit Scrambler
+                                    if (appLockMode == AppLockMode.PIN) {
+                                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        SettingSwitchRow(
+                                            "Scramble PIN digits",
+                                            "Randomly shuffles keypad numbers 0–9 every time to prevent shoulder surfing",
+                                            scramblePin
+                                        ) {
+                                            scramblePin = it
+                                            AppLockManager.setScramblePin(context, it)
+                                        }
+                                    }
+
+                                    // Pattern Grid Size (2x2 up to 7x7, rectangular e.g. 3x5!)
+                                    if (appLockMode == AppLockMode.PATTERN) {
+                                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                        Text("Pattern Grid Size: ${patternRows}×${patternCols}", color = FrostedTokens.TextHigh, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(2 to 2, 3 to 3, 3 to 5, 4 to 4, 5 to 5, 7 to 7).forEach { (r, c) ->
+                                                val sel = patternRows == r && patternCols == c
+                                                FilterChip(
+                                                    selected = sel,
+                                                    onClick = {
+                                                        patternRows = r
+                                                        patternCols = c
+                                                        AppLockManager.setPatternGrid(context, r, c)
+                                                        Toast.makeText(context, "Grid set to ${r}×${c}. Tap Change Pattern to save a matching pattern.", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    label = { Text("${r}×${c}", fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = FrostedTokens.MintAccent.copy(alpha = 0.24f),
+                                                        selectedLabelColor = FrostedTokens.MintAccent,
+                                                        labelColor = FrostedTokens.TextMuted
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text("Rows: $patternRows", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(60.dp))
+                                            Slider(
+                                                value = patternRows.toFloat(),
+                                                onValueChange = {
+                                                    patternRows = Math.round(it).coerceIn(2, 7)
+                                                },
+                                                onValueChangeFinished = {
+                                                    AppLockManager.setPatternGrid(context, patternRows, patternCols)
+                                                },
+                                                valueRange = 2f..7f,
+                                                steps = 4,
+                                                colors = SliderDefaults.colors(thumbColor = FrostedTokens.MintAccent, activeTrackColor = FrostedTokens.MintAccent),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text("Cols: $patternCols", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(60.dp))
+                                            Slider(
+                                                value = patternCols.toFloat(),
+                                                onValueChange = {
+                                                    patternCols = Math.round(it).coerceIn(2, 7)
+                                                },
+                                                onValueChangeFinished = {
+                                                    AppLockManager.setPatternGrid(context, patternRows, patternCols)
+                                                },
+                                                valueRange = 2f..7f,
+                                                steps = 4,
+                                                colors = SliderDefaults.colors(thumbColor = FrostedTokens.MintAccent, activeTrackColor = FrostedTokens.MintAccent),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Text("Changing grid size requires re-recording your pattern with \"Change Pattern\".", color = FrostedTokens.TextMuted, fontSize = 10.sp)
+                                    }
+
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
                                     SettingSwitchRow("Lock when returning from background", "Re-prompts whenever you switch back to Galaxy Agent", lockOnBg) {
                                         lockOnBg = it
                                         AppLockManager.setLockOnBackground(context, it)
                                     }
+                                    Text(
+                                        if (hasRecovery) "✓ Forgot-password recovery active${if (secQ.isNotBlank()) " (Question + 8-char recovery code)" else " (8-char recovery code)"}"
+                                        else "No recovery question set — tap Change ${appLockMode.displayName} to add Forgot Password recovery.",
+                                        color = if (hasRecovery) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent,
+                                        fontSize = 10.5.sp
+                                    )
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (appLockMode == AppLockMode.PIN || appLockMode == AppLockMode.PASSWORD || appLockMode == AppLockMode.PATTERN) {
-                                            OutlinedButton(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), onClick = { pendingLockSetupMode = appLockMode }) {
-                                                Text("Change ${appLockMode.displayName}", color = FrostedTokens.MintAccent, fontSize = 11.sp)
-                                            }
+                                        OutlinedButton(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), onClick = { pendingLockSetupMode = appLockMode }) {
+                                            Text("Change ${appLockMode.displayName}", color = FrostedTokens.MintAccent, fontSize = 11.sp)
                                         }
                                         Button(
                                             modifier = Modifier.weight(1f),
@@ -2149,7 +2625,9 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end SECURITY
 
+                            if (settingsPage == SettingsPage.DEVELOPER) {
                             // 6) Power-User Developer Options (Locked behind Warning Dialog!)
                             FrostedSurfaceCard(
                                 accentColor = if (devUnlocked) FrostedTokens.AmberAccent else FrostedTokens.TextMuted,
@@ -2241,7 +2719,9 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end DEVELOPER
 
+                            if (settingsPage == SettingsPage.AI_PROVIDERS) {
                             // AI Providers Card
                             FrostedSurfaceCard(accentColor = expressiveColors.secondary, lightweight = lightweightGlass, revealIndex = 0) {
                                 Text("AI Providers", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -2447,9 +2927,11 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end AI_PROVIDERS
 
+                            if (settingsPage == SettingsPage.PERMISSIONS) {
                             // Permissions Card
-                            FrostedSurfaceCard(accentColor = if (accConnected) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent, lightweight = lightweightGlass, revealIndex = 1) {
+                            FrostedSurfaceCard(accentColor = if (accConnected) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent, lightweight = lightweightGlass, revealIndex = 0) {
                                 Text("System Permissions", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FrostedButton("Accessibility", Modifier.weight(1f)) {
@@ -2480,9 +2962,11 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end PERMISSIONS
 
+                            if (settingsPage == SettingsPage.AUTOMATION) {
                             // Vision, Live, Overlay & Display Card
-                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 2) {
+                            FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
                                 Text("Vision & Live Automation", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 SettingSwitchRow("Send Screenshots (Normal & Live)", "Auto-enabled for VidMate, Gallery, WhatsApp & sparse screens", useVision) { useVision = it; saveSettings(false) }
                                 SettingSwitchRow("Unlimited Steps Mode", "No 60-step cap — play games or run endless loops until Stop", unlimitedSteps) { unlimitedSteps = it; saveSettings(false) }
@@ -2503,7 +2987,7 @@ class MainActivity : FragmentActivity() {
                             }
 
                             // Voice, Hindi & Wispr Flow Card
-                            FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 3) {
+                            FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 1) {
                                 Text("Voice, Hindi & Wispr Flow", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text("Choose voice recognition language (supports Hindi & Hinglish) or launch Wispr Flow dictation.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2539,7 +3023,9 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end AUTOMATION
 
+                            if (settingsPage == SettingsPage.MEMORY_TASKS) {
                             // Memory Card
                             FrostedSurfaceCard(accentColor = FrostedTokens.VioletAccent, lightweight = lightweightGlass, revealIndex = 3) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -2718,14 +3204,36 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
-                            // App Updates Card
-                            FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 5) {
-                                Text("App Updates (GitHub)", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            } // end MEMORY_TASKS
+
+                            if (settingsPage == SettingsPage.UPDATES) {
+                            // App Updates Card (Photo 2!)
+                            FrostedSurfaceCard(accentColor = if (availableUpdate != null) FrostedTokens.GreenAccent else FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 0) {
+                                Text("Updates", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text(updateStatus, color = if (availableUpdate != null) FrostedTokens.GreenAccent else if (signatureMismatchFile != null) FrostedTokens.AmberAccent else FrostedTokens.TextMuted, fontSize = 11.sp)
-                                SettingSwitchRow("Auto Update", "Checks & installs latest GitHub release on launch", autoUpdate) {
+                                SettingSwitchRow("Pre-release updates", "Early access to new Galaxy Agent versions", preReleaseUpdates) {
+                                    preReleaseUpdates = it
+                                    appUpdater.setPrereleaseEnabled(it)
+                                    BackupManager.markDirty(context)
+                                }
+                                SettingSwitchRow("Automatic updates", "Checks & installs latest GitHub release on launch", autoUpdate) {
                                     autoUpdate = it
                                     appUpdater.setAutoUpdateEnabled(it)
+                                    BackupManager.markDirty(context)
                                 }
+                                SettingSwitchRow("Download on Wi-Fi only", "Waits for unmetered Wi-Fi before auto-downloading APKs", wifiOnlyUpdates) {
+                                    wifiOnlyUpdates = it
+                                    appUpdater.setWifiOnlyEnabled(it)
+                                    BackupManager.markDirty(context)
+                                }
+                                SettingsMenuRow(
+                                    glyph = "🔑",
+                                    title = "Access tokens",
+                                    subtitle = if (githubTokenText.isNotBlank()) "Token configured — unlocks private/pre-release repos" else "Unlocks pre-release sources & higher rate limits",
+                                    badge = if (githubTokenText.isNotBlank()) "SET" else null,
+                                    badgeColor = FrostedTokens.GreenAccent,
+                                    onClick = { showTokenDialog = true }
+                                )
                                 if (downloadingUpdate) {
                                     LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)), color = FrostedTokens.GreenAccent, trackColor = Color(0x33FFFFFF))
                                 }
@@ -2762,6 +3270,106 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                            } // end UPDATES
+
+                            if (settingsPage == SettingsPage.BACKUP) {
+                                SettingsSectionHeader("⇄", "Import and export")
+                                FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
+                                    SettingsMenuRow(
+                                        glyph = "↑",
+                                        title = "Export",
+                                        subtitle = "Save Galaxy Agent settings & preferences to a JSON file",
+                                        onClick = {
+                                            val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                            backupExportLauncher.launch("galaxy_agent_backup_$ts.json")
+                                        }
+                                    )
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                    SettingsMenuRow(
+                                        glyph = "↓",
+                                        title = "Import",
+                                        subtitle = "Restore settings from a previously exported JSON backup",
+                                        onClick = {
+                                            backupImportLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+                                        }
+                                    )
+                                }
+
+                                SettingsSectionHeader("⏱", "Automatic backup")
+                                FrostedSurfaceCard(accentColor = FrostedTokens.MintAccent, lightweight = lightweightGlass, revealIndex = 1) {
+                                    SettingsMenuRow(
+                                        glyph = "☁",
+                                        title = "Back up automatically",
+                                        subtitle = "Last backup: $lastBackupLabel",
+                                        trailingSwitch = autoBackupEnabled,
+                                        onToggle = {
+                                            autoBackupEnabled = it
+                                            BackupManager.setAutoEnabled(context, it)
+                                        }
+                                    )
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                    SettingsMenuRow(
+                                        glyph = "📁",
+                                        title = "Folder",
+                                        subtitle = BackupManager.folderDisplayPath(context),
+                                        onClick = {
+                                            val count = BackupManager.listLocalBackups(context).size
+                                            Toast.makeText(context, "$count local backup(s) stored in ${BackupManager.folderDisplayPath(context)}", Toast.LENGTH_LONG).show()
+                                        }
+                                    )
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Backup frequency", color = FrostedTokens.TextHigh, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            BackupFrequency.values().forEach { freq ->
+                                                FilterChip(
+                                                    selected = backupFreq == freq,
+                                                    onClick = {
+                                                        backupFreq = freq
+                                                        BackupManager.setFrequency(context, freq)
+                                                    },
+                                                    label = { Text(freq.displayName, fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = FrostedTokens.MintAccent.copy(alpha = 0.24f),
+                                                        selectedLabelColor = FrostedTokens.MintAccent,
+                                                        labelColor = FrostedTokens.TextMuted
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                    SettingSwitchRow(
+                                        "Include API keys",
+                                        "Off by default for safer sharing. App Lock secrets are never exported.",
+                                        backupIncludeKeys
+                                    ) {
+                                        backupIncludeKeys = it
+                                        BackupManager.setIncludeApiKeys(context, it)
+                                    }
+                                    Button(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.MintAccent, contentColor = Color.Black),
+                                        onClick = {
+                                            scope.launch {
+                                                val (ok, msg) = withContext(Dispatchers.IO) {
+                                                    BackupManager.saveBackupNow(context, backupIncludeKeys)
+                                                }
+                                                lastBackupLabel = BackupManager.lastBackupLabel(context)
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                appendLog((if (ok) "Backup: " else "Error: ") + msg)
+                                            }
+                                        }
+                                    ) { Text("Back up now", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                                Text(
+                                    "A copy is saved when you leave Galaxy Agent after changing something. The newest 5 are kept.",
+                                    color = FrostedTokens.TextMuted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            } // end BACKUP
                         }
 
                         Spacer(Modifier.height(24.dp))
@@ -2786,14 +3394,56 @@ class MainActivity : FragmentActivity() {
             pendingLockSetupMode?.let { setupMode ->
                 CredentialSetupDialog(
                     mode = setupMode,
+                    initialRows = patternRows,
+                    initialCols = patternCols,
                     onCancel = { pendingLockSetupMode = null },
-                    onSaved = { secret ->
-                        AppLockManager.saveSecret(context, secret)
+                    onSaved = { secret, r, c, q, a, code ->
+                        patternRows = r
+                        patternCols = c
+                        AppLockManager.setPatternGrid(context, r, c)
+                        AppLockManager.saveSecret(context, secret, q, a, code)
                         AppLockManager.setMode(context, setupMode)
                         appLockMode = setupMode
                         pendingLockSetupMode = null
-                        Toast.makeText(context, "${setupMode.displayName} lock saved & enabled", Toast.LENGTH_SHORT).show()
-                        appendLog("Enabled ${setupMode.displayName} app lock")
+                        Toast.makeText(context, "${setupMode.displayName} lock saved & Knox/Keystore protected", Toast.LENGTH_LONG).show()
+                        appendLog("Enabled ${setupMode.displayName} app lock (${AppLockManager.protectionBadge(context)})")
+                    }
+                )
+            }
+
+            if (showTokenDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showTokenDialog = false },
+                    containerColor = Color(0xFF0E1422),
+                    title = { Text("GitHub Access Token", color = FrostedTokens.TextHigh, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Optional token for pre-release/private repositories and higher GitHub API rate limits.",
+                                color = FrostedTokens.TextMuted,
+                                fontSize = 11.sp
+                            )
+                            OutlinedTextField(
+                                value = githubTokenText,
+                                onValueChange = { githubTokenText = it },
+                                label = { Text("Personal Access Token (ghp_...)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTokenDialog = false }) { Text("Cancel", color = FrostedTokens.TextMuted) }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            appUpdater.setGithubToken(githubTokenText)
+                            showTokenDialog = false
+                            BackupManager.markDirty(context)
+                            Toast.makeText(context, if (githubTokenText.isBlank()) "Access token cleared" else "Access token saved", Toast.LENGTH_SHORT).show()
+                        }) { Text("Save") }
                     }
                 )
             }
@@ -2801,14 +3451,96 @@ class MainActivity : FragmentActivity() {
             if (appLockMode != AppLockMode.OFF && !appUnlocked.value) {
                 AppLockOverlay(
                     mode = appLockMode,
+                    bioConvenience = bioConvenience,
+                    scramblePin = scramblePin,
+                    patternRows = patternRows,
+                    patternCols = patternCols,
                     activity = this@MainActivity,
-                    onUnlocked = { appUnlocked.value = true }
+                    onUnlocked = { appUnlocked.value = true },
+                    onForgotReset = {
+                        // Verified via Security Question or Recovery Code — unlock and let user set a new credential!
+                        val prevMode = appLockMode
+                        appUnlocked.value = true
+                        AppLockManager.setMode(context, AppLockMode.OFF)
+                        appLockMode = AppLockMode.OFF
+                        pendingLockSetupMode = if (prevMode != AppLockMode.OFF) prevMode else AppLockMode.PIN
+                        Toast.makeText(context, "Verified! Set a new lock credential.", Toast.LENGTH_LONG).show()
+                    }
                 )
             }
         }
         }
         }
         }
+        }
+    }
+
+    @Composable
+    private fun SettingsSectionHeader(glyph: String, title: String) {
+        val accent = LocalExpressiveColors.current.primary
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(glyph, color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    @Composable
+    private fun SettingsMenuRow(
+        glyph: String,
+        title: String,
+        subtitle: String,
+        badge: String? = null,
+        badgeColor: Color = LocalExpressiveColors.current.primary,
+        trailingSwitch: Boolean? = null,
+        onToggle: ((Boolean) -> Unit)? = null,
+        onClick: (() -> Unit)? = null
+    ) {
+        val accent = LocalExpressiveColors.current.primary
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(enabled = onClick != null) { onClick?.invoke() }
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(glyph, color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, color = FrostedTokens.TextHigh, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    if (!badge.isNullOrBlank()) {
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(badge, color = badgeColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                    }
+                }
+                Text(subtitle, color = FrostedTokens.TextMuted, fontSize = 11.sp, maxLines = 2)
+            }
+            if (trailingSwitch != null && onToggle != null) {
+                Switch(
+                    checked = trailingSwitch,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(checkedThumbColor = accent, checkedTrackColor = accent.copy(alpha = 0.35f))
+                )
+            } else {
+                Text("›", color = FrostedTokens.TextMuted, fontSize = 22.sp, fontWeight = FontWeight.Light, modifier = Modifier.padding(end = 4.dp))
+            }
         }
     }
 

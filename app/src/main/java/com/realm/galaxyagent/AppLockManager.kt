@@ -1,6 +1,10 @@
 package com.realm.galaxyagent
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -30,12 +34,15 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,25 +61,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.hypot
 
-/** All requested app lock modes. */
+/** Primary credential mode (always kept as fallback even when biometric convenience is enabled!). */
 enum class AppLockMode(val displayName: String, val subtitle: String) {
     OFF("Off", "No app lock"),
-    FINGERPRINT_ONLY("Fingerprint Only", "Class-3 strong biometric (no Face unlock)"),
-    FACE_AND_FINGERPRINT("Face & Fingerprint", "Strong or weak biometrics (both accepted)"),
-    PIN("PIN Only", "Custom 4–8 digit numeric keypad"),
-    PASSWORD("Password Only", "Custom alphanumeric password"),
-    PATTERN("Pattern Only", "Custom 3×3 touch pattern")
+    PIN("PIN", "4–8 digit keypad (with optional digit scrambler)"),
+    PASSWORD("Password", "Alphanumeric password"),
+    PATTERN("Pattern", "Customizable 2×2 to 7×7 grid (incl. 3×5)")
+}
+
+/** Optional biometric convenience layer stacked on top of your primary PIN/Password/Pattern. */
+enum class BiometricConvenience(val displayName: String, val subtitle: String) {
+    NONE("None", "Credential only"),
+    FINGERPRINT_ONLY("Fingerprint only", "Class-3 strong biometric (no Face unlock)"),
+    FACE_ONLY("Face only", "Face unlock preferred (system policy applies)"),
+    BOTH("Face & Fingerprint", "Accepts either Face or Fingerprint")
 }
 
 object AppLockManager {
+    private const val KEY_ALIAS = "galaxy_agent_knox_aes256"
     private const val PREF_LOCK_MODE = "app_lock_mode"
+    private const val PREF_BIO_MODE = "app_lock_bio_mode"
     private const val PREF_LOCK_ON_BG = "app_lock_on_background"
+    private const val PREF_SCRAMBLE_PIN = "app_lock_scramble_pin"
+    private const val PREF_PATTERN_ROWS = "app_lock_pattern_rows"
+    private const val PREF_PATTERN_COLS = "app_lock_pattern_cols"
     private const val PREF_SECRET_SALT = "app_lock_salt"
     private const val PREF_SECRET_HASH = "app_lock_hash"
+    private const val PREF_ENC_SECRET = "app_lock_enc_secret"
+    private const val PREF_SEC_Q = "app_lock_sec_q"
+    private const val PREF_SEC_A_ENC = "app_lock_sec_a_enc"
+    private const val PREF_RECOVERY_ENC = "app_lock_recovery_enc"
+    private const val PREF_PROTECTION_LABEL = "app_lock_protection_label"
 
     fun getMode(context: Context): AppLockMode {
         val raw = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
@@ -85,6 +113,17 @@ object AppLockManager {
             .edit().putString(PREF_LOCK_MODE, mode.name).apply()
     }
 
+    fun getBioConvenience(context: Context): BiometricConvenience {
+        val raw = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_BIO_MODE, BiometricConvenience.NONE.name)
+        return runCatching { BiometricConvenience.valueOf(raw ?: "") }.getOrDefault(BiometricConvenience.NONE)
+    }
+
+    fun setBioConvenience(context: Context, bio: BiometricConvenience) {
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(PREF_BIO_MODE, bio.name).apply()
+    }
+
     fun getLockOnBackground(context: Context): Boolean =
         context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(PREF_LOCK_ON_BG, true)
@@ -94,27 +133,123 @@ object AppLockManager {
             .edit().putBoolean(PREF_LOCK_ON_BG, enabled).apply()
     }
 
-    fun hasSecret(context: Context): Boolean =
-        !context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(PREF_SECRET_HASH, "").isNullOrBlank()
+    fun isScramblePin(context: Context): Boolean =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_SCRAMBLE_PIN, false)
 
-    fun saveSecret(context: Context, secret: String) {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val hash = sha256(salt, secret)
+    fun setScramblePin(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_SCRAMBLE_PIN, enabled).apply()
+    }
+
+    fun getPatternRows(context: Context): Int =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(PREF_PATTERN_ROWS, 3).coerceIn(2, 7)
+
+    fun getPatternCols(context: Context): Int =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(PREF_PATTERN_COLS, 3).coerceIn(2, 7)
+
+    fun setPatternGrid(context: Context, rows: Int, cols: Int) {
         context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(PREF_SECRET_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-            .putString(PREF_SECRET_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
+            .putInt(PREF_PATTERN_ROWS, rows.coerceIn(2, 7))
+            .putInt(PREF_PATTERN_COLS, cols.coerceIn(2, 7))
             .apply()
     }
 
-    fun verifySecret(context: Context, attempt: String): Boolean {
-        val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
-        val saltB64 = prefs.getString(PREF_SECRET_SALT, null) ?: return false
-        val hashB64 = prefs.getString(PREF_SECRET_HASH, null) ?: return false
-        val salt = runCatching { Base64.decode(saltB64, Base64.NO_WRAP) }.getOrNull() ?: return false
-        val expected = runCatching { Base64.decode(hashB64, Base64.NO_WRAP) }.getOrNull() ?: return false
-        val actual = sha256(salt, attempt)
-        return MessageDigest.isEqual(expected, actual)
+    fun getSecurityQuestion(context: Context): String =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_SEC_Q, "") ?: ""
+
+    fun hasRecovery(context: Context): Boolean {
+        val p = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+        return !p.getString(PREF_SEC_A_ENC, "").isNullOrBlank() || !p.getString(PREF_RECOVERY_ENC, "").isNullOrBlank()
+    }
+
+    fun protectionBadge(context: Context): String {
+        val saved = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_PROTECTION_LABEL, "")
+        if (!saved.isNullOrBlank()) return saved
+        val isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        return if (isSamsung) "Samsung Knox / Hardware Keystore ready" else "Android Hardware Keystore AES-256-GCM"
+    }
+
+    /** Creates or loads an AES-256-GCM key, preferring Samsung Knox Vault / StrongBox hardware enclave. */
+    private fun getOrCreateKey(context: Context): Pair<SecretKey?, String> {
+        val isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        return try {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) {
+                val cached = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(PREF_PROTECTION_LABEL, "")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: if (isSamsung) "Samsung Knox / Keystore AES-256-GCM" else "Hardware Keystore AES-256-GCM"
+                return existing to cached
+            }
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            // 1) Try StrongBox (Samsung Knox Vault on supported Galaxy devices!)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val strongBox = runCatching {
+                    kg.init(
+                        KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .setKeySize(256)
+                            .setIsStrongBoxBacked(true)
+                            .build()
+                    )
+                    kg.generateKey()
+                }.getOrNull()
+                if (strongBox != null) {
+                    val label = if (isSamsung) "Knox Vault / StrongBox AES-256-GCM" else "StrongBox Hardware AES-256-GCM"
+                    context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(PREF_PROTECTION_LABEL, label).apply()
+                    return strongBox to label
+                }
+            }
+            // 2) Standard hardware-backed TEE AndroidKeyStore
+            kg.init(
+                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            val key = kg.generateKey()
+            val label = if (isSamsung) "Samsung Knox Keystore (TEE AES-256)" else "Hardware Keystore (TEE AES-256)"
+            context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(PREF_PROTECTION_LABEL, label).apply()
+            key to label
+        } catch (_: Exception) {
+            null to "App-encrypted (Salted SHA-256)"
+        }
+    }
+
+    private fun encryptWithKeystore(context: Context, plaintext: String): String? {
+        val (key, _) = getOrCreateKey(context)
+        if (key == null) return null
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    private fun decryptWithKeystore(context: Context, payload: String): String? {
+        val (key, _) = getOrCreateKey(context)
+        if (key == null) return null
+        return runCatching {
+            val parts = payload.split(':')
+            if (parts.size != 2) return null
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
     }
 
     private fun sha256(salt: ByteArray, input: String): ByteArray {
@@ -123,25 +258,111 @@ object AppLockManager {
         return md.digest(input.toByteArray(Charsets.UTF_8))
     }
 
-    /** Class-3 BIOMETRIC_STRONG enforces Fingerprint only (excludes Class-2 Face on Galaxy devices). */
-    fun canUseFingerprintOnly(context: Context): Boolean {
-        val bm = BiometricManager.from(context)
-        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+    fun generateRecoveryCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val rng = SecureRandom()
+        return buildString(8) {
+            repeat(8) { append(chars[rng.nextInt(chars.length)]) }
+        }
     }
 
-    /** Strong or Weak accepts both Fingerprint and Face unlock. */
-    fun canUseFaceAndFingerprint(context: Context): Boolean {
+    /** Saves credential encrypted inside Knox/StrongBox/Keystore + salted SHA-256 hash, plus optional recovery question/code. */
+    fun saveSecret(
+        context: Context,
+        secret: String,
+        securityQuestion: String? = null,
+        securityAnswer: String? = null,
+        recoveryCode: String? = null
+    ) {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val hash = sha256(salt, secret)
+        val encSecret = encryptWithKeystore(context, secret)
+        val edit = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(PREF_SECRET_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+            .putString(PREF_SECRET_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
+        if (encSecret != null) edit.putString(PREF_ENC_SECRET, encSecret)
+        if (!securityQuestion.isNullOrBlank() && !securityAnswer.isNullOrBlank()) {
+            val normA = securityAnswer.trim().lowercase()
+            edit.putString(PREF_SEC_Q, securityQuestion.trim())
+            val encA = encryptWithKeystore(context, normA) ?: run {
+                val s2 = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                "H:" + Base64.encodeToString(s2, Base64.NO_WRAP) + ":" + Base64.encodeToString(sha256(s2, normA), Base64.NO_WRAP)
+            }
+            edit.putString(PREF_SEC_A_ENC, encA)
+        }
+        if (!recoveryCode.isNullOrBlank()) {
+            val normC = recoveryCode.trim().uppercase().replace("-", "")
+            val encC = encryptWithKeystore(context, normC) ?: run {
+                val s3 = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                "H:" + Base64.encodeToString(s3, Base64.NO_WRAP) + ":" + Base64.encodeToString(sha256(s3, normC), Base64.NO_WRAP)
+            }
+            edit.putString(PREF_RECOVERY_ENC, encC)
+        }
+        edit.apply()
+    }
+
+    fun verifySecret(context: Context, attempt: String): Boolean {
+        val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+        val enc = prefs.getString(PREF_ENC_SECRET, null)
+        if (!enc.isNullOrBlank()) {
+            val dec = decryptWithKeystore(context, enc)
+            if (dec != null) return dec == attempt
+        }
+        val saltB64 = prefs.getString(PREF_SECRET_SALT, null) ?: return false
+        val hashB64 = prefs.getString(PREF_SECRET_HASH, null) ?: return false
+        val salt = runCatching { Base64.decode(saltB64, Base64.NO_WRAP) }.getOrNull() ?: return false
+        val expected = runCatching { Base64.decode(hashB64, Base64.NO_WRAP) }.getOrNull() ?: return false
+        return MessageDigest.isEqual(expected, sha256(salt, attempt))
+    }
+
+    fun verifyRecoveryAnswer(context: Context, answer: String): Boolean {
+        val stored = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_SEC_A_ENC, null) ?: return false
+        return verifyEncryptedOrHashed(context, stored, answer.trim().lowercase())
+    }
+
+    fun verifyRecoveryCode(context: Context, code: String): Boolean {
+        val stored = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_RECOVERY_ENC, null) ?: return false
+        return verifyEncryptedOrHashed(context, stored, code.trim().uppercase().replace("-", ""))
+    }
+
+    private fun verifyEncryptedOrHashed(context: Context, stored: String, normalized: String): Boolean {
+        if (stored.startsWith("H:")) {
+            val parts = stored.split(':')
+            if (parts.size != 3) return false
+            val salt = runCatching { Base64.decode(parts[1], Base64.NO_WRAP) }.getOrNull() ?: return false
+            val expected = runCatching { Base64.decode(parts[2], Base64.NO_WRAP) }.getOrNull() ?: return false
+            return MessageDigest.isEqual(expected, sha256(salt, normalized))
+        }
+        val dec = decryptWithKeystore(context, stored) ?: return false
+        return dec == normalized
+    }
+
+    fun hasFaceHardware(context: Context): Boolean =
+        context.packageManager.hasSystemFeature("android.hardware.biometrics.face")
+
+    fun canUseBiometric(context: Context, bio: BiometricConvenience): Boolean {
+        if (bio == BiometricConvenience.NONE) return false
         val bm = BiometricManager.from(context)
-        val res = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
-        return res == BiometricManager.BIOMETRIC_SUCCESS
+        return when (bio) {
+            BiometricConvenience.FINGERPRINT_ONLY ->
+                bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+            BiometricConvenience.FACE_ONLY ->
+                bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+            BiometricConvenience.BOTH ->
+                bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+            BiometricConvenience.NONE -> false
+        }
     }
 
     fun showBiometricPrompt(
         activity: FragmentActivity,
-        fingerprintOnly: Boolean,
+        bio: BiometricConvenience,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (bio == BiometricConvenience.NONE) return
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
@@ -155,21 +376,31 @@ object AppLockManager {
                     onError(errString.toString())
                 }
 
-                override fun onAuthenticationFailed() {
-                    // User can retry cleanly.
-                }
+                override fun onAuthenticationFailed() {}
             }
         )
-        val authenticators = if (fingerprintOnly) {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG
-        } else {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+        val (auth, title, subtitle) = when (bio) {
+            BiometricConvenience.FINGERPRINT_ONLY -> Triple(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG,
+                "Unlock with Fingerprint",
+                "Fingerprint only (Face unlock disabled)"
+            )
+            BiometricConvenience.FACE_ONLY -> Triple(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK,
+                "Unlock with Face",
+                "Face unlock preferred (Android system biometric policy)"
+            )
+            else -> Triple(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK,
+                "Unlock Galaxy Agent",
+                "Use Face or Fingerprint"
+            )
         }
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (fingerprintOnly) "Unlock with Fingerprint" else "Unlock Galaxy Agent")
-            .setSubtitle(if (fingerprintOnly) "Fingerprint only (Face unlock disabled)" else "Use Face or Fingerprint to continue")
-            .setAllowedAuthenticators(authenticators)
-            .setNegativeButtonText("Cancel")
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(auth)
+            .setNegativeButtonText("Use Credential")
             .build()
         runCatching { prompt.authenticate(info) }.onFailure {
             onError(it.message ?: "Biometric prompt unavailable")
@@ -177,7 +408,7 @@ object AppLockManager {
     }
 }
 
-/** Dramatic warning dialog shown before unlocking power-user Developer Options & Wireless Debugging. */
+/** Warning dialog shown before unlocking power-user Developer Options & Wireless Debugging. */
 @Composable
 fun DeveloperWarningDialog(
     onDismiss: () -> Unit,
@@ -193,7 +424,7 @@ fun DeveloperWarningDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "Developer Options expose Wireless Debugging (ADB over Wi-Fi) and verbose node/coordinate diagnostics. " +
-                        "Only enable Wireless Debugging on trusted private networks — leaving it open lets devices on the same network access shell controls.",
+                        "Only enable Wireless Debugging on trusted private networks.",
                     color = FrostedTokens.TextHigh,
                     fontSize = 12.sp
                 )
@@ -223,77 +454,127 @@ fun DeveloperWarningDialog(
     )
 }
 
-/** Confirm-twice setup dialog for PIN, Password, or 3x3 Pattern lock. */
+/**
+ * Confirm-twice setup dialog for PIN, Password, or customizable 2x2..7x7 Pattern lock,
+ * with optional Security Question & auto-generated Recovery Code for Forgot Password!
+ */
 @Composable
 fun CredentialSetupDialog(
     mode: AppLockMode,
+    initialRows: Int,
+    initialCols: Int,
     onCancel: () -> Unit,
-    onSaved: (String) -> Unit
+    onSaved: (secret: String, rows: Int, cols: Int, question: String, answer: String, recoveryCode: String) -> Unit
 ) {
-    var stage by remember { mutableStateOf(0) } // 0 = enter, 1 = confirm
+    var stage by remember { mutableStateOf(0) } // 0 = enter, 1 = confirm, 2 = recovery setup
     var firstSecret by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
+    var rows by remember { mutableIntStateOf(initialRows.coerceIn(2, 7)) }
+    var cols by remember { mutableIntStateOf(initialCols.coerceIn(2, 7)) }
+    var secQ by remember { mutableStateOf("What is your favorite city?") }
+    var secA by remember { mutableStateOf("") }
+    val recoveryCode = remember { AppLockManager.generateRecoveryCode() }
 
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = Color(0xFF0E1422),
         title = {
             Text(
-                text = when (mode) {
-                    AppLockMode.PIN -> if (stage == 0) "Set 4–8 Digit PIN" else "Confirm PIN"
-                    AppLockMode.PASSWORD -> if (stage == 0) "Set Password" else "Confirm Password"
-                    AppLockMode.PATTERN -> if (stage == 0) "Draw Unlock Pattern" else "Confirm Pattern"
-                    else -> "Setup Lock"
+                text = when (stage) {
+                    2 -> "Recovery (Forgot Password)"
+                    0 -> when (mode) {
+                        AppLockMode.PIN -> "Set 4–8 Digit PIN"
+                        AppLockMode.PASSWORD -> "Set Password"
+                        AppLockMode.PATTERN -> "Draw ${rows}×${cols} Pattern"
+                        else -> "Setup Lock"
+                    }
+                    else -> "Confirm ${mode.displayName}"
                 },
                 color = FrostedTokens.TextHigh,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (mode == AppLockMode.PATTERN) {
-                    Text(
-                        if (stage == 0) "Connect at least 4 dots" else "Draw the same pattern again",
-                        color = FrostedTokens.TextMuted,
-                        fontSize = 12.sp
-                    )
-                    PatternLockPad(
-                        onPatternComplete = { seq ->
-                            if (seq.length < 4) {
-                                errorMsg = "Connect at least 4 dots"
-                            } else if (stage == 0) {
-                                firstSecret = seq
-                                stage = 1
-                                errorMsg = ""
-                            } else if (seq == firstSecret) {
-                                onSaved(seq)
-                            } else {
-                                errorMsg = "Patterns didn't match — try again"
-                                stage = 0
-                                firstSecret = ""
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                when (stage) {
+                    2 -> {
+                        Text("Save this one-time recovery code in case you forget your ${mode.displayName}:", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                        Surface(
+                            color = FrostedTokens.PrimaryBgTint,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, FrostedTokens.CyanAccent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        ) {
+                            Box(Modifier.padding(10.dp), contentAlignment = Alignment.Center) {
+                                Text(recoveryCode, color = FrostedTokens.CyanAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { next ->
-                            if (mode == AppLockMode.PIN) {
-                                if (next.all { it.isDigit() } && next.length <= 8) draft = next
-                            } else {
-                                draft = next
+                        OutlinedTextField(
+                            value = secQ,
+                            onValueChange = { secQ = it },
+                            label = { Text("Security Question (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = secA,
+                            onValueChange = { secA = it },
+                            label = { Text("Security Answer (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    else -> {
+                        if (mode == AppLockMode.PATTERN) {
+                            if (stage == 0) {
+                                Text("Grid Size: ${rows} rows × ${cols} cols", color = FrostedTokens.CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("R:$rows", color = FrostedTokens.TextMuted, fontSize = 10.sp)
+                                    Slider(value = rows.toFloat(), onValueChange = { rows = it.toInt().coerceIn(2, 7) }, valueRange = 2f..7f, steps = 4, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent))
+                                    Text("C:$cols", color = FrostedTokens.TextMuted, fontSize = 10.sp)
+                                    Slider(value = cols.toFloat(), onValueChange = { cols = it.toInt().coerceIn(2, 7) }, valueRange = 2f..7f, steps = 4, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent))
+                                }
                             }
-                            errorMsg = ""
-                        },
-                        label = { Text(if (mode == AppLockMode.PIN) "PIN (4–8 digits)" else "Password (min 4 chars)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (mode == AppLockMode.PIN) KeyboardType.NumberPassword else KeyboardType.Password
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            Text(if (stage == 0) "Connect at least ${if (rows * cols <= 4) 3 else 4} dots" else "Draw the same pattern again", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                            PatternLockPad(rows = rows, cols = cols) { seq ->
+                                val count = seq.split('-').size
+                                val minDots = if (rows * cols <= 4) 3 else 4
+                                if (count < minDots) {
+                                    errorMsg = "Connect at least $minDots dots"
+                                } else if (stage == 0) {
+                                    firstSecret = seq
+                                    stage = 1
+                                    errorMsg = ""
+                                } else if (seq == firstSecret) {
+                                    stage = 2
+                                    errorMsg = ""
+                                } else {
+                                    errorMsg = "Patterns didn't match — try again"
+                                    stage = 0
+                                    firstSecret = ""
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = { next ->
+                                    if (mode == AppLockMode.PIN) {
+                                        if (next.all { it.isDigit() } && next.length <= 8) draft = next
+                                    } else {
+                                        draft = next
+                                    }
+                                    errorMsg = ""
+                                },
+                                label = { Text(if (mode == AppLockMode.PIN) "PIN (4–8 digits)" else "Password (min 4 chars)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (mode == AppLockMode.PIN) KeyboardType.NumberPassword else KeyboardType.Password
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
                 if (errorMsg.isNotEmpty()) {
                     Text(errorMsg, color = FrostedTokens.RedAccent, fontSize = 12.sp)
@@ -304,7 +585,11 @@ fun CredentialSetupDialog(
             TextButton(onClick = onCancel) { Text("Cancel", color = FrostedTokens.TextMuted) }
         },
         confirmButton = {
-            if (mode != AppLockMode.PATTERN) {
+            if (stage == 2) {
+                Button(onClick = { onSaved(firstSecret, rows, cols, secQ, secA, recoveryCode) }) {
+                    Text("Enable Lock")
+                }
+            } else if (mode != AppLockMode.PATTERN) {
                 Button(
                     onClick = {
                         if (draft.length < 4) {
@@ -315,7 +600,8 @@ fun CredentialSetupDialog(
                             stage = 1
                             errorMsg = ""
                         } else if (draft == firstSecret) {
-                            onSaved(draft)
+                            stage = 2
+                            errorMsg = ""
                         } else {
                             errorMsg = "Values didn't match — try again"
                             draft = ""
@@ -323,39 +609,42 @@ fun CredentialSetupDialog(
                             firstSecret = ""
                         }
                     }
-                ) { Text(if (stage == 0) "Next" else "Save") }
+                ) { Text(if (stage == 0) "Next" else "Confirm") }
             }
         }
     )
 }
 
-/** Interactive 3x3 touch-drag Pattern lock pad. */
+/** Interactive rectangular Pattern lock pad supporting ANY grid size from 2x2 up to 7x7 (e.g. 3x5!). */
 @Composable
 fun PatternLockPad(
+    rows: Int = 3,
+    cols: Int = 3,
     accentColor: Color = LocalExpressiveColors.current.primary,
     onPatternComplete: (String) -> Unit
 ) {
-    val selected = remember { mutableStateListOf<Int>() }
+    val safeRows = rows.coerceIn(2, 7)
+    val safeCols = cols.coerceIn(2, 7)
+    val selected = remember(safeRows, safeCols) { mutableStateListOf<Int>() }
     var currentFinger by remember { mutableStateOf<Offset?>(null) }
 
     Box(
         modifier = Modifier
-            .size(240.dp)
+            .size(258.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(Color(0x22FFFFFF))
             .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
-            .pointerInput(Unit) {
+            .pointerInput(safeRows, safeCols) {
                 detectDragGestures(
                     onDragStart = { start ->
                         selected.clear()
                         currentFinger = start
-                        val idx = hitTestDot(start, size.width.toFloat(), size.height.toFloat())
-                        if (idx != null) selected.add(idx)
+                        hitTestGridDot(start, size.width.toFloat(), size.height.toFloat(), safeRows, safeCols)?.let { selected.add(it) }
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         currentFinger = change.position
-                        val idx = hitTestDot(change.position, size.width.toFloat(), size.height.toFloat())
+                        val idx = hitTestGridDot(change.position, size.width.toFloat(), size.height.toFloat(), safeRows, safeCols)
                         if (idx != null && idx !in selected) selected.add(idx)
                     },
                     onDragEnd = {
@@ -372,74 +661,99 @@ fun PatternLockPad(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val centers = dotCenters(size.width, size.height)
-            // Lines between selected dots
+            val centers = gridDotCenters(size.width, size.height, safeRows, safeCols)
+            val maxDim = maxOf(safeRows, safeCols)
+            val lineW = (10f - maxDim * 0.8f).coerceIn(3.5f, 8f)
+            val dotR = (14f - maxDim * 1.1f).coerceIn(5.5f, 12f)
+            val haloR = dotR * 2.2f
+
             for (i in 0 until selected.size - 1) {
-                drawLine(accentColor, centers[selected[i]], centers[selected[i + 1]], strokeWidth = 8f, cap = StrokeCap.Round)
+                val a = selected[i]; val b = selected[i + 1]
+                if (a in centers.indices && b in centers.indices) {
+                    drawLine(accentColor, centers[a], centers[b], strokeWidth = lineW, cap = StrokeCap.Round)
+                }
             }
             val finger = currentFinger
-            if (finger != null && selected.isNotEmpty()) {
-                drawLine(accentColor.copy(alpha = 0.65f), centers[selected.last()], finger, strokeWidth = 6f, cap = StrokeCap.Round)
+            if (finger != null && selected.isNotEmpty() && selected.last() in centers.indices) {
+                drawLine(accentColor.copy(alpha = 0.65f), centers[selected.last()], finger, strokeWidth = lineW * 0.8f, cap = StrokeCap.Round)
             }
-            // Dots
             centers.forEachIndexed { idx, c ->
                 val active = idx in selected
-                drawCircle(
-                    color = if (active) accentColor.copy(alpha = 0.25f) else Color.Transparent,
-                    radius = if (active) 28f else 20f,
-                    center = c
-                )
-                drawCircle(
-                    color = if (active) accentColor else Color(0x88FFFFFF),
-                    radius = if (active) 12f else 9f,
-                    center = c
-                )
+                drawCircle(color = if (active) accentColor.copy(alpha = 0.28f) else Color.Transparent, radius = haloR, center = c)
+                drawCircle(color = if (active) accentColor else Color(0x88FFFFFF), radius = if (active) dotR * 1.25f else dotR, center = c)
             }
         }
     }
 }
 
-private fun dotCenters(w: Float, h: Float): List<Offset> {
-    val xs = listOf(w * 0.2f, w * 0.5f, w * 0.8f)
-    val ys = listOf(h * 0.2f, h * 0.5f, h * 0.8f)
-    return buildList {
-        for (y in ys) for (x in xs) add(Offset(x, y))
+private fun gridDotCenters(w: Float, h: Float, rows: Int, cols: Int): List<Offset> {
+    val padX = w * 0.14f
+    val padY = h * 0.14f
+    val stepX = if (cols <= 1) 0f else (w - padX * 2f) / (cols - 1)
+    val stepY = if (rows <= 1) 0f else (h - padY * 2f) / (rows - 1)
+    return buildList(rows * cols) {
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                add(Offset(padX + c * stepX, padY + r * stepY))
+            }
+        }
     }
 }
 
-private fun hitTestDot(pos: Offset, w: Float, h: Float): Int? {
-    val centers = dotCenters(w, h)
-    val radius = minOf(w, h) * 0.12f
+private fun hitTestGridDot(pos: Offset, w: Float, h: Float, rows: Int, cols: Int): Int? {
+    val centers = gridDotCenters(w, h, rows, cols)
+    val radius = (minOf(w, h) / (maxOf(rows, cols) * 2.25f)).coerceIn(16f, 44f)
     centers.forEachIndexed { i, c ->
         if (hypot(pos.x - c.x, pos.y - c.y) <= radius) return i
     }
     return null
 }
 
-/** Full-screen AMOLED frosted lock screen supporting Fingerprint-only, Face+Fingerprint, PIN, Password, and Pattern. */
+private val FrostedTokens.PrimaryBgTint: Color
+    get() = Color(0x2000E5FF)
+
+/**
+ * Full-screen AMOLED frosted lock screen with:
+ * - Primary PIN (with optional scrambled digits!), Password, or 2x2..7x7 Pattern
+ * - Biometric convenience layer (Fingerprint-only, Face-only, or Both)
+ * - Full Forgot Password / PIN / Pattern recovery (Security Question, Recovery Code, or Biometric reset)
+ */
 @Composable
 fun AppLockOverlay(
     mode: AppLockMode,
+    bioConvenience: BiometricConvenience,
+    scramblePin: Boolean,
+    patternRows: Int,
+    patternCols: Int,
     activity: FragmentActivity,
-    onUnlocked: () -> Unit
+    onUnlocked: () -> Unit,
+    onForgotReset: () -> Unit
 ) {
     val palette = LocalExpressiveColors.current
     var errorMsg by remember { mutableStateOf("") }
     var pinInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
+    var showForgot by remember { mutableStateOf(false) }
+    var recoveryAnswer by remember { mutableStateOf("") }
+    var recoveryCodeInput by remember { mutableStateOf("") }
+    var scrambleNonce by remember { mutableIntStateOf(0) }
+
+    val digits = remember(scramblePin, scrambleNonce) {
+        if (scramblePin) (0..9).map { it.toString() }.shuffled()
+        else listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+    }
 
     val triggerBio = {
-        val fpOnly = mode == AppLockMode.FINGERPRINT_ONLY
         AppLockManager.showBiometricPrompt(
             activity = activity,
-            fingerprintOnly = fpOnly,
+            bio = bioConvenience,
             onSuccess = onUnlocked,
             onError = { msg -> errorMsg = msg }
         )
     }
 
-    LaunchedEffect(mode) {
-        if (mode == AppLockMode.FINGERPRINT_ONLY || mode == AppLockMode.FACE_AND_FINGERPRINT) {
+    LaunchedEffect(bioConvenience) {
+        if (bioConvenience != BiometricConvenience.NONE && AppLockManager.canUseBiometric(activity, bioConvenience)) {
             triggerBio()
         }
     }
@@ -447,111 +761,152 @@ fun AppLockOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xF6020409))
+            .background(Color(0xFA020409))
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            MaterialExpressiveLogo(size = 76.dp, accent = palette.primary)
+            MaterialExpressiveLogo(size = 72.dp, accent = palette.primary)
             Text("Galaxy Agent Locked", color = FrostedTokens.TextHigh, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(mode.subtitle, color = FrostedTokens.TextMuted, fontSize = 12.sp)
+            Text(AppLockManager.protectionBadge(activity), color = FrostedTokens.TextMuted, fontSize = 10.sp)
 
-            when (mode) {
-                AppLockMode.FINGERPRINT_ONLY, AppLockMode.FACE_AND_FINGERPRINT -> {
-                    Button(
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
-                        onClick = { errorMsg = ""; triggerBio() }
-                    ) {
-                        Text(
-                            if (mode == AppLockMode.FINGERPRINT_ONLY) "Verify Fingerprint" else "Verify Face / Fingerprint",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                AppLockMode.PIN -> {
-                    Text("• ".repeat(pinInput.length).ifEmpty { "Enter PIN" }, color = palette.primary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("⌫", "0", "✓"))
-                    rows.forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            row.forEach { key ->
-                                Surface(
-                                    color = if (key == "✓") palette.primary.copy(alpha = 0.28f) else Color(0x22FFFFFF),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(66.dp)
-                                        .border(1.dp, if (key == "✓") palette.primary else Color(0x33FFFFFF), CircleShape)
-                                        .clickable {
-                                            errorMsg = ""
-                                            when (key) {
-                                                "⌫" -> if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1)
-                                                "✓" -> {
-                                                    if (AppLockManager.verifySecret(activity, pinInput)) {
-                                                        onUnlocked()
-                                                    } else {
-                                                        errorMsg = "Wrong PIN"
-                                                        pinInput = ""
-                                                    }
-                                                }
-                                                else -> if (pinInput.length < 8) pinInput += key
-                                            }
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(key, color = if (key == "✓") palette.primary else Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                AppLockMode.PASSWORD -> {
+            if (showForgot) {
+                val q = AppLockManager.getSecurityQuestion(activity)
+                Text("Recover Access", color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (q.isNotBlank()) {
+                    Text(q, color = FrostedTokens.TextHigh, fontSize = 12.sp)
                     OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = { passwordInput = it; errorMsg = "" },
-                        label = { Text("Password") },
+                        value = recoveryAnswer,
+                        onValueChange = { recoveryAnswer = it; errorMsg = "" },
+                        label = { Text("Security Answer") },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
                         onClick = {
-                            if (AppLockManager.verifySecret(activity, passwordInput)) onUnlocked()
-                            else { errorMsg = "Wrong password"; passwordInput = "" }
+                            if (AppLockManager.verifyRecoveryAnswer(activity, recoveryAnswer)) onForgotReset()
+                            else errorMsg = "Security answer didn't match"
                         }
-                    ) { Text("Unlock", fontWeight = FontWeight.Bold) }
+                    ) { Text("Verify Answer & Reset Lock", fontWeight = FontWeight.Bold) }
                 }
-                AppLockMode.PATTERN -> {
-                    PatternLockPad(accentColor = palette.primary) { seq ->
-                        if (AppLockManager.verifySecret(activity, seq)) onUnlocked()
-                        else errorMsg = "Wrong pattern — try again"
+                OutlinedTextField(
+                    value = recoveryCodeInput,
+                    onValueChange = { recoveryCodeInput = it.uppercase(); errorMsg = "" },
+                    label = { Text("8-char Recovery Code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.AmberAccent, contentColor = Color.Black),
+                    onClick = {
+                        if (AppLockManager.verifyRecoveryCode(activity, recoveryCodeInput)) onForgotReset()
+                        else errorMsg = "Invalid recovery code"
+                    }
+                ) { Text("Use Recovery Code & Reset", fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { showForgot = false; errorMsg = "" }) {
+                    Text("Back to Unlock", color = FrostedTokens.TextMuted)
+                }
+            } else {
+                when (mode) {
+                    AppLockMode.PIN -> {
+                        Text(
+                            if (pinInput.isEmpty()) (if (scramblePin) "Scrambled PIN" else "Enter PIN") else "• ".repeat(pinInput.length),
+                            color = palette.primary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val rows = listOf(
+                            digits.subList(0, 3),
+                            digits.subList(3, 6),
+                            digits.subList(6, 9),
+                            listOf("⌫", digits[9], "✓")
+                        )
+                        rows.forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                row.forEach { key ->
+                                    Surface(
+                                        color = if (key == "✓") palette.primary.copy(alpha = 0.28f) else Color(0x22FFFFFF),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .border(1.dp, if (key == "✓") palette.primary else Color(0x33FFFFFF), CircleShape)
+                                            .clickable {
+                                                errorMsg = ""
+                                                when (key) {
+                                                    "⌫" -> if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1)
+                                                    "✓" -> {
+                                                        if (AppLockManager.verifySecret(activity, pinInput)) {
+                                                            onUnlocked()
+                                                        } else {
+                                                            errorMsg = "Wrong PIN"
+                                                            pinInput = ""
+                                                            if (scramblePin) scrambleNonce++
+                                                        }
+                                                    }
+                                                    else -> if (pinInput.length < 8) pinInput += key
+                                                }
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(key, color = if (key == "✓") palette.primary else Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    AppLockMode.PASSWORD -> {
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it; errorMsg = "" },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                            onClick = {
+                                if (AppLockManager.verifySecret(activity, passwordInput)) onUnlocked()
+                                else { errorMsg = "Wrong password"; passwordInput = "" }
+                            }
+                        ) { Text("Unlock", fontWeight = FontWeight.Bold) }
+                    }
+                    AppLockMode.PATTERN -> {
+                        Text("${patternRows}×${patternCols} Pattern", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                        PatternLockPad(rows = patternRows, cols = patternCols, accentColor = palette.primary) { seq ->
+                            if (AppLockManager.verifySecret(activity, seq)) onUnlocked()
+                            else errorMsg = "Wrong pattern — try again"
+                        }
+                    }
+                    AppLockMode.OFF -> onUnlocked()
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (bioConvenience != BiometricConvenience.NONE && AppLockManager.canUseBiometric(activity, bioConvenience)) {
+                        OutlinedButton(
+                            shape = RoundedCornerShape(50),
+                            onClick = { errorMsg = ""; triggerBio() }
+                        ) {
+                            Text(bioConvenience.displayName, color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    TextButton(onClick = { showForgot = true; errorMsg = "" }) {
+                        Text("Forgot ${mode.displayName}?", color = FrostedTokens.AmberAccent, fontSize = 11.sp)
                     }
                 }
-                AppLockMode.OFF -> onUnlocked()
             }
 
             if (errorMsg.isNotEmpty()) {
                 Text(errorMsg, color = FrostedTokens.RedAccent, fontSize = 12.sp)
-            }
-            Spacer(Modifier.height(4.dp))
-            if (mode != AppLockMode.OFF) {
-                OutlinedButton(
-                    shape = RoundedCornerShape(50),
-                    onClick = {
-                        // Safe note: biometric cancel shows retry; secret modes need valid credential.
-                        if (mode == AppLockMode.FINGERPRINT_ONLY || mode == AppLockMode.FACE_AND_FINGERPRINT) {
-                            triggerBio()
-                        } else {
-                            errorMsg = "Enter your ${mode.displayName.lowercase()} to unlock"
-                        }
-                    }
-                ) { Text("Retry", color = FrostedTokens.TextMuted, fontSize = 12.sp) }
             }
         }
     }

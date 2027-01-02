@@ -10,7 +10,8 @@ PROGRESS.md for Galaxy Agent Android App
 [x] app/src/main/java/com/realm/galaxyagent/FrostedGlass.kt (8 widget-matched Expressive palettes incl. Ocean Teal/Berry Rose/AMOLED, CardStyleMode, Outlines, MaterialExpressiveLogo, FloatingBlurredTopBarBackground, zero-alloc rubber-band overscroll)
 [x] app/src/main/java/com/realm/galaxyagent/VisualConfig.kt (continuous delta-time physics engine: 3D wireframe polyhedra Shapes, forward warp-speed Space, slower Snow without seasonal overrides, Lava lamp metaballs, crossfade transitions, tilt & touch reactivity across all 11 modes)
 [x] app/src/main/java/com/realm/galaxyagent/FontManager.kt (System, Comic Sans, Rounded, Serif, Mono, Condensed, Light + safe .zip/.ttf/.otf font pack importer + UI Scale + Typography builder)
-[x] app/src/main/java/com/realm/galaxyagent/AppLockManager.kt (Fingerprint-only Class-3 no-Face, Face & Fingerprint, PIN, Password, 3×3 Pattern lock + warning & setup dialogs + AMOLED AppLockOverlay)
+[x] app/src/main/java/com/realm/galaxyagent/AppLockManager.kt (Knox Vault/StrongBox AES-256-GCM encrypted primary PIN/Password/2×2–7×7 Pattern + biometric convenience incl. Face-only/Fingerprint-only/Both + PIN digit scrambler + Forgot Password security question & 8-char recovery code)
+[x] app/src/main/java/com/realm/galaxyagent/BackupManager.kt (JSON Export/Import, automatic backup on exit keeping newest 5, On change/Daily/Weekly frequency, optional Include API keys toggle excluding lock secrets)
 [x] app/src/main/java/com/realm/galaxyagent/DeveloperOptions.kt (locked power-user Developer Options with warning dialog, Wireless Debugging status/launcher, ADB TCP ping test)
 [x] app/src/main/java/com/realm/galaxyagent/AppIconManager.kt (6 switchable Material Expressive launcher icons via activity-alias + 5 floating pill icon styles)
 [x] app/src/main/java/com/realm/galaxyagent/MemoryStore.kt (persistent user memory store injected into LLM prompts)
@@ -22,7 +23,7 @@ PROGRESS.md for Galaxy Agent Android App
 [x] app/src/main/java/com/realm/galaxyagent/ScreenAnnotationView.kt (cutout-aligned pixel bounds, uniform aspect-ratio viewport, IMAGE showcase card, smooth Bezier curves)
 [x] app/src/main/java/com/realm/galaxyagent/GalaxyWidgetConfig.kt & GalaxyWidgetProvider.kt (4 Pixel-style layouts, real rounded app icons, synced with all 8 app themes)
 [x] app/src/main/java/com/realm/galaxyagent/UpdateInstallReceiver.kt (PackageInstaller result handler)
-[x] app/src/main/java/com/realm/galaxyagent/AppUpdater.kt (archive/signature check + PackageInstaller.Session)
+[x] app/src/main/java/com/realm/galaxyagent/AppUpdater.kt (pre-release toggle, Wi-Fi-only guard, optional GitHub access token, archive/signature check + PackageInstaller.Session)
 [x] app/src/main/java/com/realm/galaxyagent/AgentAccessibilityService.kt (findNodeBounds, listVisibleMediaBounds, readWhatsAppHeaderTitle, tapMenuItemByLabels, multiTap, QS tile toggle, row-bounded mobile data)
 [x] app/src/main/java/com/realm/galaxyagent/AgentTileService.kt
 [x] app/src/main/java/com/realm/galaxyagent/AppLauncher.kt (Roblox+popular aliases, strict Package -> Samsung Finder verified launch -> Play Store pipeline, widget icon resolver, multi-stage Reminder Save/Tick)
@@ -34,5 +35,5 @@ PROGRESS.md for Galaxy Agent Android App
 [x] app/src/main/java/com/realm/galaxyagent/TriggerReceiver.kt (Samsung Modes & Routines / Tasker / ADB broadcast trigger)
 [x] app/src/main/java/com/realm/galaxyagent/AgentExecutor.kt (always-internet draw, grounded draw_box/point, WhatsApp save_whatsapp_image + header & Forward/Send/Share guards, live timeline & frozen elapsed time)
 [x] app/src/main/java/com/realm/galaxyagent/OverlayService.kt (live selectable pill icon refresh, delegates One UI Live Chip & Now Bar to LiveChipNotifier)
-[x] app/src/main/java/com/realm/galaxyagent/MainActivity.kt (Visuals settings category, floating blurred top bar, Material Expressive logo, 0-Hz idle recomposition, overscroll bounce, Widget Studio)
+[x] app/src/main/java/com/realm/galaxyagent/MainActivity.kt (clean searchable Settings Hub with sub-pages, BackHandler, Visuals, Security, Developer, Updates, Backup & Restore, floating blurred top bar, Material Expressive logo, 0-Hz idle recomposition, overscroll bounce, Widget Studio)
 [x] docs/icon.svg & README.md

@@ -53,6 +53,9 @@ class AppUpdater(
         const val DEFAULT_REPO = "redrealmlegit-debug/galaxy-agent"
         const val KEY_AUTO_UPDATE = "auto_update_enabled"
         const val KEY_REPO = "update_repo"
+        const val KEY_PRERELEASE = "update_prerelease_enabled"
+        const val KEY_WIFI_ONLY = "update_wifi_only"
+        const val KEY_GITHUB_TOKEN = "update_github_token"
     }
 
     fun installedVersionName(): String = runCatching {
@@ -69,6 +72,34 @@ class AppUpdater(
 
     fun setAutoUpdateEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+    }
+
+    fun prereleaseEnabled(): Boolean = prefs.getBoolean(KEY_PRERELEASE, false)
+
+    fun setPrereleaseEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PRERELEASE, enabled).apply()
+    }
+
+    fun wifiOnlyEnabled(): Boolean = prefs.getBoolean(KEY_WIFI_ONLY, false)
+
+    fun setWifiOnlyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
+    }
+
+    fun githubToken(): String = prefs.getString(KEY_GITHUB_TOKEN, "")?.trim().orEmpty()
+
+    fun setGithubToken(token: String) {
+        prefs.edit().putString(KEY_GITHUB_TOKEN, token.trim()).apply()
+    }
+
+    fun isOnUnmeteredWifi(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                !cm.isActiveNetworkMetered
+        }.getOrDefault(true)
     }
 
     fun repoPath(): String =
@@ -89,14 +120,22 @@ class AppUpdater(
 
     suspend fun checkLatest(): UpdateCheckResult = withContext(Dispatchers.IO) {
         val repo = repoPath()
+        val includePre = prereleaseEnabled()
+        val token = githubToken()
         var conn: HttpURLConnection? = null
         try {
-            val url = URL("https://api.github.com/repos/$repo/releases/latest")
+            val endpoint = if (includePre) {
+                "https://api.github.com/repos/$repo/releases?per_page=10"
+            } else {
+                "https://api.github.com/repos/$repo/releases/latest"
+            }
+            val url = URL(endpoint)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 10000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "GalaxyAgent")
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
             }
             val status = conn.responseCode
             if (status == 404) {
@@ -106,7 +145,13 @@ class AppUpdater(
                 return@withContext UpdateCheckResult(false, message = "GitHub returned HTTP $status.")
             }
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val obj = JSONObject(text)
+            val obj = if (includePre) {
+                val arr = org.json.JSONArray(text)
+                if (arr.length() == 0) return@withContext UpdateCheckResult(false, message = "No releases found for $repo.")
+                arr.optJSONObject(0) ?: return@withContext UpdateCheckResult(false, message = "Malformed release entry.")
+            } else {
+                JSONObject(text)
+            }
             val tag = obj.optString("tag_name").trim()
             val name = obj.optString("name", tag).trim()
             val body = obj.optString("body").trim()
