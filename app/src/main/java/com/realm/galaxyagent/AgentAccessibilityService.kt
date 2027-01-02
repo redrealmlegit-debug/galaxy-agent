@@ -169,14 +169,22 @@ class AgentAccessibilityService : AccessibilityService() {
         val isSelected = node.isSelected
         val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
 
+        val idShort = if (viewId.isNotEmpty()) viewId.substringAfterLast('/').lowercase() else ""
+        val isMediaHint = cls.contains("Image", ignoreCase = true) ||
+            idShort.contains("image") || idShort.contains("thumb") ||
+            idShort.contains("photo") || idShort.contains("media") ||
+            idShort.contains("album") || idShort.contains("picture")
+
         val interesting = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() ||
             isEditable || isCheckable || isLongClickable || isSelected ||
             (node.isClickable && viewId.isNotEmpty())
 
-        if (interesting) {
+        if (interesting || isMediaHint) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            if (bounds.width() > 0 && bounds.height() > 0) {
+            val isLargeMedia = !interesting && isMediaHint && bounds.width() >= 110 && bounds.height() >= 110 &&
+                bounds.width() < (resources.displayMetrics.widthPixels * 0.98f).toInt()
+            if ((interesting && bounds.width() > 0 && bounds.height() > 0) || isLargeMedia) {
                 val cx = (bounds.left + bounds.right) / 2
                 val cy = (bounds.top + bounds.bottom) / 2
                 if (cls.isNotEmpty()) sb.append(cls).append(' ')
@@ -185,6 +193,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (hint.isNotEmpty()) sb.append("Hint=\"").append(hint).append("\" ")
                 if (stateDesc.isNotEmpty()) sb.append("State=\"").append(stateDesc).append("\" ")
                 if (viewId.isNotEmpty()) sb.append("Id=\"").append(viewId.substringAfterLast('/')).append("\" ")
+                if (isMediaHint && bounds.width() >= 110 && bounds.height() >= 110) sb.append("MediaImage=true ")
                 if (isEditable) sb.append("Editable=true ")
                 if (isCheckable) sb.append("Checked=").append(isChecked).append(' ')
                 if (isSelected) sb.append("Selected=true ")
@@ -905,6 +914,117 @@ class AgentAccessibilityService : AccessibilityService() {
             nodes.forEach { if (it !== root) safeRecycle(it) }
             safeRecycle(root)
         }
+    }
+
+    /**
+     * Lists large visible media/image thumbnails in the chat body (excluding tiny icons/avatars
+     * and full-screen background images), sorted top-to-bottom, left-to-right.
+     */
+    fun listVisibleMediaBounds(): List<Rect> {
+        val root = getActiveRoot() ?: return emptyList()
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        return try {
+            collectNodes(root, nodes, maxNodes = 260)
+            val dm = resources.displayMetrics
+            val sw = dm.widthPixels.coerceAtLeast(1)
+            val sh = dm.heightPixels.coerceAtLeast(1)
+            val found = mutableListOf<Rect>()
+            for (n in nodes) {
+                val cls = n.className?.toString()?.substringAfterLast('.') ?: ""
+                val id = n.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                val desc = n.contentDescription?.toString()?.lowercase().orEmpty()
+                val isMedia = cls.contains("Image", true) ||
+                    id.contains("image") || id.contains("thumb") || id.contains("photo") ||
+                    id.contains("media") || id.contains("album") || id.contains("picture") ||
+                    desc == "photo" || desc == "image" || desc.startsWith("image")
+                if (!isMedia) continue
+                val b = Rect()
+                n.getBoundsInScreen(b)
+                val w = b.width()
+                val h = b.height()
+                // Keep chat thumbnails/grid tiles (skip tiny icons < 130px and full-screen viewer photos).
+                val insideBody = b.top >= (sh * 0.11f).toInt() && b.bottom <= (sh * 0.90f).toInt()
+                val tileSize = w >= 130 && h >= 130 && w < (sw * 0.94f).toInt() && h < (sh * 0.68f).toInt()
+                if (insideBody && tileSize) {
+                    val dup = found.any { kotlin.math.abs(it.centerX() - b.centerX()) < 65 && kotlin.math.abs(it.centerY() - b.centerY()) < 65 }
+                    if (!dup) found.add(b)
+                }
+            }
+            found.sortWith(compareBy({ it.top / 120 }, { it.left }))
+            found.take(10)
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            nodes.forEach { if (it !== root) safeRecycle(it) }
+            safeRecycle(root)
+        }
+    }
+
+    /** Fallback tap on the top-right vertical 3-dots (⋮) corner in full-screen media viewers. */
+    suspend fun tapTopRightOverflowFallback(): Boolean {
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * 0.935f
+        val y = dm.heightPixels * 0.072f
+        return tapAt(x, y)
+    }
+
+    /**
+     * Taps an item inside a popup/overflow dropdown menu (e.g. "Save", "Save to gallery",
+     * or a nested "More" / "More options" submenu item), avoiding the top toolbar header.
+     */
+    suspend fun tapMenuItemByLabels(labels: List<String>, minTopPx: Int = 180): String? {
+        val root = getActiveRoot() ?: return null
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        var matchedText: String? = null
+        var fallbackCenter: Pair<Float, Float>? = null
+        try {
+            collectNodes(root, nodes, maxNodes = 260)
+            val norm = labels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            var bestScore = 0
+            var bestNode: AccessibilityNodeInfo? = null
+            val b = Rect()
+            val sw = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            for (n in nodes) {
+                if (n.isEditable || !n.isEnabled) continue
+                val txt = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                if (txt.isEmpty() && desc.isEmpty()) continue
+                var score = 0
+                var labelUsed = ""
+                for (l in norm) {
+                    if (txt == l || desc == l) {
+                        score = maxOf(score, 100)
+                        labelUsed = txt.ifBlank { desc }
+                    } else if (l.length >= 4 && (txt.contains(l) || desc.contains(l))) {
+                        score = maxOf(score, 75)
+                        labelUsed = txt.ifBlank { desc }
+                    }
+                }
+                if (score <= 0) continue
+                n.getBoundsInScreen(b)
+                if (b.width() <= 0 || b.height() <= 0 || b.top < minTopPx) continue
+                if (b.width() > sw * 0.90f && b.height() > 260) continue
+                if (n.isClickable) score += 12
+                // Slightly prefer right-aligned overflow menu items.
+                if (b.right >= (sw * 0.55f).toInt()) score += 8
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = n
+                    matchedText = labelUsed
+                    fallbackCenter = ((b.left + b.right) * 0.5f) to ((b.top + b.bottom) * 0.5f)
+                }
+            }
+            if (bestNode != null && clickNodeOrParent(bestNode)) {
+                return matchedText
+            }
+        } finally {
+            nodes.forEach { if (it !== root) safeRecycle(it) }
+            safeRecycle(root)
+        }
+        if (matchedText != null && fallbackCenter != null) {
+            if (tapAt(fallbackCenter.first, fallbackCenter.second)) return matchedText
+        }
+        return null
     }
 
     /** Clicks matching node via ACTION_CLICK, and falls back to a real gesture tap at its center (fixes WhatsApp/Compose rows). */

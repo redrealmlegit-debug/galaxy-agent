@@ -26,8 +26,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Expressive tonal palettes blended seamlessly into pitch-black AMOLED frosted glass. */
@@ -62,8 +66,8 @@ enum class ExpressivePalette(val displayName: String) {
 /** Real-time blur intensity for the GPU-cached ambient backdrop layer. */
 enum class GlassBlurMode(val displayName: String, val radiusDp: Float) {
     OFF("Off", 0f),
-    SOFT("Soft", 20f),
-    DEEP("Deep", 36f)
+    SOFT("Soft", 0f),
+    DEEP("Deep", 12f)
 }
 
 data class ExpressiveColors(
@@ -182,7 +186,7 @@ object FrostedTokens {
     val BorderMid = Color(0x22FFFFFF)
     val BorderBottomSoft = Color(0x18FFFFFF)
 
-    val BackdropBlurRadius: Dp = 26.dp
+    val BackdropBlurRadius: Dp = 12.dp
 
     // Snappy bouncy spring physics (fast initial launch + lively controlled overshoot).
     val PressSpring = spring<Float>(
@@ -212,70 +216,90 @@ fun isLightweightGlassRecommended(context: Context): Boolean {
 
 /**
  * Single GPU-cached ambient backdrop layer rendered once behind cards (never nested).
- * Translating the outer graphicsLayer keeps RenderEffect blur cached on Android 12+ so scrolling
- * and tab swiping stay silky smooth with real-time tonal color glow.
+ * Reads [driftPhaseProvider] strictly inside graphicsLayer so drifting causes ZERO Compose
+ * recompositions across the entire app, keeping scrolling & tab swipes silky 120fps.
  */
 @Composable
 fun FrostedBackdrop(
-    driftPhase: Float,
+    driftPhaseProvider: () -> Float,
     lightweight: Boolean,
     blurMode: GlassBlurMode = GlassBlurMode.SOFT,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalExpressiveColors.current
     val effectiveBlur = if (lightweight || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0f else blurMode.radiusDp
-    val orbAlphaScale = if (lightweight) 0.55f else 1.0f
+    val orbAlphaScale = when {
+        lightweight -> 0.55f
+        blurMode == GlassBlurMode.OFF -> 0.45f
+        else -> 1.0f
+    }
 
     Box(modifier = modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
-        val blurModifier = if (effectiveBlur > 0f) {
-            Modifier.fillMaxSize().blur(effectiveBlur.dp)
-        } else {
-            Modifier.fillMaxSize()
+        val blurModifier = remember(effectiveBlur) {
+            if (effectiveBlur > 0f) Modifier.fillMaxSize().blur(effectiveBlur.dp)
+            else Modifier.fillMaxSize()
         }
-        // Translation sits OUTSIDE the blurred Canvas so the blur output stays hardware-cached.
+        // Read driftPhase ONLY inside graphicsLayer (zero recomposition!) and outside blurred Canvas.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = (driftPhase - 0.5f) * 26f
-                    translationY = (0.5f - driftPhase) * 18f
+                    val p = if (lightweight || blurMode == GlassBlurMode.OFF) 0.5f else driftPhaseProvider()
+                    translationX = (p - 0.5f) * 24f
+                    translationY = (0.5f - p) * 16f
                 }
         ) {
             Canvas(modifier = blurModifier) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.primary.copy(alpha = 0.28f * orbAlphaScale), Color.Transparent),
+                        colorStops = arrayOf(
+                            0.0f to palette.primary.copy(alpha = 0.28f * orbAlphaScale),
+                            0.55f to palette.primary.copy(alpha = 0.10f * orbAlphaScale),
+                            1.0f to Color.Transparent
+                        ),
                         center = Offset(size.width * 0.14f, size.height * 0.08f),
-                        radius = size.width * 0.62f
+                        radius = size.width * 0.72f
                     ),
-                    radius = size.width * 0.62f,
+                    radius = size.width * 0.72f,
                     center = Offset(size.width * 0.14f, size.height * 0.08f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.secondary.copy(alpha = 0.28f * orbAlphaScale), Color.Transparent),
+                        colorStops = arrayOf(
+                            0.0f to palette.secondary.copy(alpha = 0.26f * orbAlphaScale),
+                            0.55f to palette.secondary.copy(alpha = 0.09f * orbAlphaScale),
+                            1.0f to Color.Transparent
+                        ),
                         center = Offset(size.width * 0.90f, size.height * 0.28f),
-                        radius = size.width * 0.56f
+                        radius = size.width * 0.66f
                     ),
-                    radius = size.width * 0.56f,
+                    radius = size.width * 0.66f,
                     center = Offset(size.width * 0.90f, size.height * 0.28f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.highlight.copy(alpha = 0.16f * orbAlphaScale), Color.Transparent),
+                        colorStops = arrayOf(
+                            0.0f to palette.highlight.copy(alpha = 0.15f * orbAlphaScale),
+                            0.55f to palette.highlight.copy(alpha = 0.05f * orbAlphaScale),
+                            1.0f to Color.Transparent
+                        ),
                         center = Offset(size.width * 0.16f, size.height * 0.68f),
-                        radius = size.width * 0.48f
+                        radius = size.width * 0.58f
                     ),
-                    radius = size.width * 0.48f,
+                    radius = size.width * 0.58f,
                     center = Offset(size.width * 0.16f, size.height * 0.68f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.tertiary.copy(alpha = 0.20f * orbAlphaScale), Color.Transparent),
+                        colorStops = arrayOf(
+                            0.0f to palette.tertiary.copy(alpha = 0.19f * orbAlphaScale),
+                            0.55f to palette.tertiary.copy(alpha = 0.06f * orbAlphaScale),
+                            1.0f to Color.Transparent
+                        ),
                         center = Offset(size.width * 0.80f, size.height * 0.90f),
-                        radius = size.width * 0.58f
+                        radius = size.width * 0.66f
                     ),
-                    radius = size.width * 0.58f,
+                    radius = size.width * 0.66f,
                     center = Offset(size.width * 0.80f, size.height * 0.90f)
                 )
             }
@@ -469,21 +493,24 @@ fun FrostedStatusChip(label: String, color: Color) {
 
 /**
  * Silky ColorOS-style rubber-band bounce when scrolling past the top or bottom edge.
- * Pure GPU translationY via graphicsLayer so scrolling stays 120fps with zero layout thrash.
+ * Updates a MutableFloatState synchronously (zero coroutine allocation per touch pixel!) and
+ * reads it strictly inside graphicsLayer so scrolling stays 120fps with zero layout thrash.
  */
 fun Modifier.rubberBandOverscrollVertical(maxPullPx: Float = 165f): Modifier = composed {
-    val offset = remember { Animatable(0f) }
+    val rawOffset = remember { mutableFloatStateOf(0f) }
+    val reboundJob = remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
-    val bounceSpring = remember { spring<Float>(dampingRatio = 0.50f, stiffness = 360f) }
+    val bounceSpring = remember { spring<Float>(dampingRatio = 0.52f, stiffness = 390f) }
     val connection = remember(maxPullPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val cur = offset.value
+                val cur = rawOffset.floatValue
                 if (cur != 0f && source == NestedScrollSource.UserInput) {
                     val pullingBack = (cur > 0f && available.y < 0f) || (cur < 0f && available.y > 0f)
                     if (pullingBack) {
+                        reboundJob.value?.cancel()
                         val next = if (cur > 0f) (cur + available.y).coerceAtLeast(0f) else (cur + available.y).coerceAtMost(0f)
-                        scope.launch { offset.snapTo(next) }
+                        rawOffset.floatValue = next
                         return Offset(0f, next - cur)
                     }
                 }
@@ -492,22 +519,33 @@ fun Modifier.rubberBandOverscrollVertical(maxPullPx: Float = 165f): Modifier = c
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                    val cur = offset.value
+                    reboundJob.value?.cancel()
+                    val cur = rawOffset.floatValue
                     val resistance = 0.36f * (1f - (abs(cur) / maxPullPx).coerceIn(0f, 0.92f))
-                    val target = (cur + available.y * resistance).coerceIn(-maxPullPx, maxPullPx)
-                    scope.launch { offset.snapTo(target) }
+                    rawOffset.floatValue = (cur + available.y * resistance).coerceIn(-maxPullPx, maxPullPx)
                     return available
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (abs(available.y) > 250f && offset.value == 0f) {
-                    val kick = (available.y * 0.032f).coerceIn(-maxPullPx * 0.55f, maxPullPx * 0.55f)
-                    offset.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f))
-                }
-                if (offset.value != 0f) {
-                    offset.animateTo(0f, bounceSpring)
+                reboundJob.value?.cancel()
+                val start = rawOffset.floatValue
+                val hasKick = abs(available.y) > 250f && start == 0f
+                if (hasKick || start != 0f) {
+                    reboundJob.value = scope.launch {
+                        val anim = Animatable(start)
+                        if (hasKick) {
+                            val kick = (available.y * 0.032f).coerceIn(-maxPullPx * 0.52f, maxPullPx * 0.52f)
+                            anim.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f)) {
+                                rawOffset.floatValue = value
+                            }
+                        }
+                        anim.animateTo(0f, bounceSpring) {
+                            rawOffset.floatValue = value
+                        }
+                        rawOffset.floatValue = 0f
+                    }
                 }
                 return Velocity.Zero
             }
@@ -515,25 +553,28 @@ fun Modifier.rubberBandOverscrollVertical(maxPullPx: Float = 165f): Modifier = c
     }
     this
         .nestedScroll(connection)
-        .graphicsLayer { translationY = offset.value }
+        .graphicsLayer { translationY = rawOffset.floatValue }
 }
 
 /**
  * Silky ColorOS-style rubber-band bounce for horizontal edge overscroll (e.g. HorizontalPager).
+ * Zero coroutine allocations per drag pixel.
  */
 fun Modifier.rubberBandOverscrollHorizontal(maxPullPx: Float = 110f): Modifier = composed {
-    val offset = remember { Animatable(0f) }
+    val rawOffset = remember { mutableFloatStateOf(0f) }
+    val reboundJob = remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
-    val bounceSpring = remember { spring<Float>(dampingRatio = 0.52f, stiffness = 390f) }
+    val bounceSpring = remember { spring<Float>(dampingRatio = 0.54f, stiffness = 420f) }
     val connection = remember(maxPullPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val cur = offset.value
+                val cur = rawOffset.floatValue
                 if (cur != 0f && source == NestedScrollSource.UserInput) {
                     val pullingBack = (cur > 0f && available.x < 0f) || (cur < 0f && available.x > 0f)
                     if (pullingBack) {
+                        reboundJob.value?.cancel()
                         val next = if (cur > 0f) (cur + available.x).coerceAtLeast(0f) else (cur + available.x).coerceAtMost(0f)
-                        scope.launch { offset.snapTo(next) }
+                        rawOffset.floatValue = next
                         return Offset(next - cur, 0f)
                     }
                 }
@@ -542,22 +583,33 @@ fun Modifier.rubberBandOverscrollHorizontal(maxPullPx: Float = 110f): Modifier =
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.x != 0f) {
-                    val cur = offset.value
+                    reboundJob.value?.cancel()
+                    val cur = rawOffset.floatValue
                     val resistance = 0.32f * (1f - (abs(cur) / maxPullPx).coerceIn(0f, 0.92f))
-                    val target = (cur + available.x * resistance).coerceIn(-maxPullPx, maxPullPx)
-                    scope.launch { offset.snapTo(target) }
+                    rawOffset.floatValue = (cur + available.x * resistance).coerceIn(-maxPullPx, maxPullPx)
                     return available
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (abs(available.x) > 250f && offset.value == 0f) {
-                    val kick = (available.x * 0.028f).coerceIn(-maxPullPx * 0.55f, maxPullPx * 0.55f)
-                    offset.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f))
-                }
-                if (offset.value != 0f) {
-                    offset.animateTo(0f, bounceSpring)
+                reboundJob.value?.cancel()
+                val start = rawOffset.floatValue
+                val hasKick = abs(available.x) > 250f && start == 0f
+                if (hasKick || start != 0f) {
+                    reboundJob.value = scope.launch {
+                        val anim = Animatable(start)
+                        if (hasKick) {
+                            val kick = (available.x * 0.028f).coerceIn(-maxPullPx * 0.50f, maxPullPx * 0.50f)
+                            anim.animateTo(kick, spring(dampingRatio = 0.72f, stiffness = 700f)) {
+                                rawOffset.floatValue = value
+                            }
+                        }
+                        anim.animateTo(0f, bounceSpring) {
+                            rawOffset.floatValue = value
+                        }
+                        rawOffset.floatValue = 0f
+                    }
                 }
                 return Velocity.Zero
             }
@@ -565,5 +617,5 @@ fun Modifier.rubberBandOverscrollHorizontal(maxPullPx: Float = 110f): Modifier =
     }
     this
         .nestedScroll(connection)
-        .graphicsLayer { translationX = offset.value }
+        .graphicsLayer { translationX = rawOffset.floatValue }
 }

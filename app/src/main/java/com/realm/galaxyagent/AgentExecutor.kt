@@ -456,24 +456,29 @@ class AgentExecutor(
                 }
                 if (isWhatsApp && saveGalleryGoal) {
                     val openHeader = withContext(Dispatchers.IO) { svc?.readWhatsAppHeaderTitle().orEmpty() }
+                    val mediaThumbs = withContext(Dispatchers.IO) { svc?.listVisibleMediaBounds().orEmpty() }
                     if (openHeader.isNotBlank()) {
                         val wrongChat = expectedContact.isNotBlank() && !openHeader.contains(expectedContact, ignoreCase = true)
                         contextPrefixes.add(
                             if (wrongChat) {
-                                "⛔ WRONG WHATSAPP CHAT OPEN: Header is \"$openHeader\", but the user asked for \"$expectedContact\"! Press BACK immediately and open \"$expectedContact\"!"
+                                "⛔ WRONG WHATSAPP CHAT/GROUP OPEN: Header is \"$openHeader\", but the user asked for \"$expectedContact\"! Press BACK immediately and open \"$expectedContact\"!"
                             } else {
-                                "✓ WHATSAPP CHAT HEADER: \"$openHeader\""
+                                "✓ WHATSAPP CHAT/GROUP HEADER: \"$openHeader\""
                             }
                         )
                     }
+                    if (mediaThumbs.isNotEmpty()) {
+                        val listed = mediaThumbs.mapIndexed { i, r ->
+                            "#${i + 1} Center=(${r.centerX()},${r.centerY()}) [${r.left},${r.top},${r.right},${r.bottom}]"
+                        }.joinToString(" | ")
+                        contextPrefixes.add("📸 VISIBLE IMAGE THUMBNAILS (tap ONE to open photo viewer): $listed")
+                    }
                     contextPrefixes.add(
                         "⚠ WHATSAPP SAVE-TO-GALLERY MODE: NEVER tap Forward, Share, or Send! Save strictly ONE image at a time: " +
-                            "(1) Verify the open chat matches ${if (expectedContact.isNotBlank()) "\"$expectedContact\"" else "the requested sender"}. " +
-                            "(2) Tap 1 image thumbnail in the chat to open the full-screen viewer. " +
-                            "(3) If top toolbar is hidden, tap the image center once. " +
-                            "(4) Call {\"action\":\"open_more_menu\"} (top-right ⋮). " +
-                            "(5) Tap \"Save\". " +
-                            "(6) Press \"back\" (or swipe to the next image) and repeat for each image."
+                            "(1) Verify the open chat/group matches ${if (expectedContact.isNotBlank()) "\"$expectedContact\"" else "the requested sender/group"}. " +
+                            "(2) Tap 1 image thumbnail (from VISIBLE IMAGE THUMBNAILS or screenshot). If it opens an album grid, tap 1 photo inside the album to enter the full-screen viewer. " +
+                            "(3) Once the full-screen viewer is open, call {\"action\":\"save_whatsapp_image\"} (auto-reveals hidden toolbar, taps 3-dot More options ⋮, opens any nested More/More options submenu, and taps Save!). " +
+                            "(4) Press \"back\" (or swipe to the next image) and repeat for each image."
                     )
                 }
                 if (pointGoal) {
@@ -954,10 +959,76 @@ class AgentExecutor(
             "open_more_menu", "more_menu", "overflow" -> {
                 val svc = requireService() ?: return missingServiceResult("open_more_menu")
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Opening More menu (⋮)...")
-                val ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
-                val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button — if viewing a photo, tap the center once first to reveal the toolbar"
+                val activePkgNow = withContext(Dispatchers.IO) { svc.activePackageName().lowercase() }
+                val inWhatsApp = activePkgNow.contains("whatsapp") || activePkgNow.contains("w4b")
+                var ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                if (!ok && inWhatsApp) {
+                    // Photo viewer toolbar auto-hides — tap center once to reveal it, then retry!
+                    val dm = context.resources.displayMetrics
+                    svc.tapAt(dm.widthPixels * 0.5f, dm.heightPixels * 0.48f)
+                    delay(420L)
+                    ok = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                }
+                if (!ok && inWhatsApp) {
+                    // Final fallback: tap top-right ⋮ icon zone in full-screen viewer.
+                    ok = svc.tapTopRightOverflowFallback()
+                    if (ok) delay(480L)
+                }
+                val msg = if (ok) "Opened More options (⋮) menu" else "Could not find More options (⋮) button — make sure the photo is open full-screen"
                 onLog(msg)
                 ExecutionResult(ok, msg)
+            }
+            "save_whatsapp_image", "save_image", "save_media" -> {
+                val svc = requireService() ?: return missingServiceResult("save_whatsapp_image")
+                AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Saving WhatsApp image (More → Save)...")
+                val saveLabels = listOf("Save", "Save to gallery", "Save image", "Save photo", "Save to device", "Download")
+                val moreSubLabels = listOf("More options", "More")
+
+                // 1) If Save is already visible in an open menu, tap it right away.
+                var savedHit = withContext(Dispatchers.IO) { svc.tapMenuItemByLabels(saveLabels, minTopPx = 120) }
+                if (savedHit != null) {
+                    val msg = "Tapped '$savedHit' — image saved to Gallery"
+                    onLog(msg)
+                    return ExecutionResult(true, msg)
+                }
+
+                // 2) Open top-right More options (⋮), revealing hidden viewer toolbar if needed.
+                var menuOpen = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                if (!menuOpen) {
+                    val dm = context.resources.displayMetrics
+                    svc.tapAt(dm.widthPixels * 0.5f, dm.heightPixels * 0.48f)
+                    delay(440L)
+                    menuOpen = withContext(Dispatchers.IO) { svc.openMoreMenu() }
+                }
+                if (!menuOpen) {
+                    menuOpen = svc.tapTopRightOverflowFallback()
+                }
+                delay(550L)
+
+                // 3) Check for Save directly inside the first dropdown menu.
+                savedHit = withContext(Dispatchers.IO) { svc.tapMenuItemByLabels(saveLabels, minTopPx = 160) }
+                if (savedHit != null) {
+                    val msg = "Opened More (⋮) and tapped '$savedHit' — saved to Gallery"
+                    onLog(msg)
+                    return ExecutionResult(true, msg)
+                }
+
+                // 4) Nested submenu flow: tap "More" / "More options" INSIDE the dropdown (below toolbar), then tap "Save"!
+                val subHit = withContext(Dispatchers.IO) { svc.tapMenuItemByLabels(moreSubLabels, minTopPx = 190) }
+                if (subHit != null) {
+                    onLog("Opened nested '$subHit' submenu inside WhatsApp menu...")
+                    delay(550L)
+                    savedHit = withContext(Dispatchers.IO) { svc.tapMenuItemByLabels(saveLabels, minTopPx = 160) }
+                    if (savedHit != null) {
+                        val msg = "Tapped More → '$subHit' → '$savedHit' — saved to Gallery"
+                        onLog(msg)
+                        return ExecutionResult(true, msg)
+                    }
+                }
+
+                val failMsg = "Could not find 'Save' inside WhatsApp's More options menu. Make sure a single image is open full-screen (not the album grid or chat list)."
+                onLog(failMsg)
+                ExecutionResult(false, failMsg)
             }
             "share" -> {
                 val svc = requireService() ?: return missingServiceResult("share")
@@ -2213,16 +2284,18 @@ class AgentExecutor(
 
     private fun extractExpectedWhatsAppContact(goal: String): String {
         val patterns = listOf(
+            Regex("""(?i)\b(?:images?|photos?|pics?|pictures?|videos?|media)\s+(?:in\s+the\s+|in\s+|from\s+the\s+|from\s+)?([a-zA-Z0-9 _.-]+?)\s+group\b"""),
+            Regex("""(?i)\bin\s+(?:the\s+)?([a-zA-Z0-9 _.-]+?)\s+group\b"""),
             Regex("""(?i)\b(?:images?|photos?|pics?|pictures?|videos?|media)\s+(?:my\s+|from\s+)?([a-zA-Z0-9 _.-]+?)\s+sent\b"""),
             Regex("""(?i)\bsent\s+by\s+(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|\s+to|[.!?]|$)"""),
             Regex("""(?i)\bfrom\s+(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|\s+to|\s+whatsapp|[.!?]|$)"""),
-            Regex("""(?i)\b(?:my\s+)?([a-zA-Z0-9 _.-]+?)['’]s\s+(?:chat|conversation|whatsapp|messages?)\b"""),
+            Regex("""(?i)\b(?:my\s+)?([a-zA-Z0-9 _.-]+?)['’]s\s+(?:chat|group|conversation|whatsapp|messages?)\b"""),
             Regex("""(?i)\bchat\s+(?:with\s+)?(?:my\s+)?([a-zA-Z0-9 _.-]+?)(?:\s+in|\s+on|[.!?]|$)""")
         )
         for (p in patterns) {
             val hit = p.find(goal.trim())?.groupValues?.get(1)?.trim().orEmpty()
-            val cleaned = hit.replace(Regex("""(?i)\b(?:my|the|whatsapp|gallery|images?|photos?)\b"""), "").trim()
-            if (cleaned.length in 2..32 && cleaned.lowercase() !in setOf("whatsapp", "gallery", "chat", "me")) {
+            val cleaned = hit.replace(Regex("""(?i)\b(?:my|the|whatsapp|gallery|images?|photos?|group)\b"""), "").trim()
+            if (cleaned.length in 2..32 && cleaned.lowercase() !in setOf("whatsapp", "gallery", "chat", "group", "me")) {
                 return cleaned
             }
         }

@@ -604,16 +604,16 @@ class MainActivity : ComponentActivity() {
         }
 
         val infiniteTransition = rememberInfiniteTransition(label = "ambient")
-        val orbScale by infiniteTransition.animateFloat(
+        val orbScaleState = infiniteTransition.animateFloat(
             initialValue = 0.94f,
             targetValue = 1.06f,
             animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "orbScale"
         )
-        val driftPhase by infiniteTransition.animateFloat(
+        val driftPhaseState = infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Reverse),
             label = "driftPhase"
         )
 
@@ -650,7 +650,11 @@ class MainActivity : ComponentActivity() {
 
         ProvideExpressiveGlass(expressiveColors) {
         Box(modifier = Modifier.fillMaxSize().background(FrostedTokens.PitchBlack)) {
-            FrostedBackdrop(driftPhase = driftPhase, lightweight = lightweightGlass, blurMode = glassBlurMode)
+            FrostedBackdrop(
+                driftPhaseProvider = { driftPhaseState.value },
+                lightweight = lightweightGlass,
+                blurMode = glassBlurMode
+            )
 
             Scaffold(
                 containerColor = Color.Transparent,
@@ -700,7 +704,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(44.dp)
                                         .graphicsLayer {
-                                            val s = if (activeAnim && !lightweightGlass) orbScale else 1f
+                                            val s = if (activeAnim && !lightweightGlass) orbScaleState.value else 1f
                                             scaleX = s
                                             scaleY = s
                                         }
@@ -2138,6 +2142,17 @@ class MainActivity : ComponentActivity() {
                     AppTab.SETTINGS -> if (hasUpdate) FrostedTokens.GreenAccent else palette.secondary
                 }
 
+                val capsuleFill = remember(targetAccent) {
+                    Brush.verticalGradient(
+                        listOf(targetAccent.copy(alpha = 0.40f), targetAccent.copy(alpha = 0.16f))
+                    )
+                }
+                val capsuleBorder = remember(targetAccent) {
+                    Brush.verticalGradient(
+                        listOf(Color(0xB8FFFFFF), targetAccent.copy(alpha = 0.80f))
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2185,16 +2200,8 @@ class MainActivity : ComponentActivity() {
                                 scaleY = capsuleLift
                             }
                             .clip(dockShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(targetAccent.copy(alpha = 0.40f), targetAccent.copy(alpha = 0.16f))
-                                )
-                            )
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(listOf(Color(0xB8FFFFFF), targetAccent.copy(alpha = 0.80f))),
-                                dockShape
-                            )
+                            .background(capsuleFill)
+                            .border(1.dp, capsuleBorder, dockShape)
                     )
 
                     Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -2249,23 +2256,30 @@ class MainActivity : ComponentActivity() {
         sizeDp: Int
     ) {
         val context = LocalContext.current
-        val iconBmp = remember(query) {
-            if (query.isBlank()) null
-            else runCatching {
-                val pkg = appLauncher.resolvePackageForWidget(query) ?: return@runCatching null
-                val d = context.packageManager.getApplicationIcon(pkg)
-                val px = 96
-                val bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
-                val c = android.graphics.Canvas(bmp)
-                d.setBounds(0, 0, px, px)
-                d.draw(c)
-                bmp.asImageBitmap()
-            }.getOrNull()
+        var iconBmp by remember(query) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+        LaunchedEffect(query) {
+            if (query.isBlank()) {
+                iconBmp = null
+            } else {
+                iconBmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val pkg = appLauncher.resolvePackageForWidget(query) ?: return@runCatching null
+                        val d = context.packageManager.getApplicationIcon(pkg)
+                        val px = 96
+                        val bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+                        val c = android.graphics.Canvas(bmp)
+                        d.setBounds(0, 0, px, px)
+                        d.draw(c)
+                        bmp.asImageBitmap()
+                    }.getOrNull()
+                }
+            }
         }
         val shape = remember { RoundedCornerShape(30) }
-        if (iconBmp != null) {
+        val loadedIcon = iconBmp
+        if (loadedIcon != null) {
             Image(
-                bitmap = iconBmp,
+                bitmap = loadedIcon,
                 contentDescription = label,
                 modifier = Modifier
                     .size(sizeDp.dp)
