@@ -98,7 +98,7 @@ object ImageFinderHelper {
 
         val cacheKey = "${clean}_${targetRes.name}".lowercase(Locale.US)
             .replace(Regex("""[^a-z0-9]+"""), "_").trim('_').take(56)
-        val dir = File(context.cacheDir, "drawings_v2").apply { mkdirs() }
+        val dir = File(context.cacheDir, "drawings_v3").apply { mkdirs() }
         val metaFile = File(dir, "$cacheKey.json")
         val imgFile = File(dir, "$cacheKey.img")
 
@@ -123,7 +123,7 @@ object ImageFinderHelper {
         if (!hint.preferLogo && !hint.preferDiagram) {
             trySummaryEndpoint(clean, targetWidth, preferDiagram = false)?.let { sum ->
                 if (scoreCandidate(sum, clean, hint) >= 16) {
-                    return@withContext finalizeImage(sum, targetRes, metaFile, imgFile)
+                    finalizeImage(sum, targetRes, metaFile, imgFile)?.let { return@withContext it }
                 }
                 candidates.add(sum)
             }
@@ -137,7 +137,7 @@ object ImageFinderHelper {
             val bare = clean.replace(Regex("""(?i)\bchemical structure\b"""), "").trim()
             trySummaryEndpoint(bare, targetWidth, preferDiagram = true)?.let { sum ->
                 if (scoreCandidate(sum, bare, hint) >= 24) {
-                    return@withContext finalizeImage(sum, targetRes, metaFile, imgFile)
+                    finalizeImage(sum, targetRes, metaFile, imgFile)?.let { return@withContext it }
                 }
                 candidates.add(sum)
             }
@@ -147,19 +147,21 @@ object ImageFinderHelper {
             }
         } else {
             candidates.addAll(searchWikiCandidates(clean, targetWidth, preferDiagram = false))
-            if (candidates.isEmpty()) {
-                candidates.addAll(searchCommonsCandidates(clean, targetWidth, preferLogo = false, preferDiagram = false))
-            }
+            candidates.addAll(searchCommonsCandidates(clean, targetWidth, preferLogo = false, preferDiagram = false))
         }
 
-        // Review & pick highest-scoring candidate matching the exact query intent!
-        val best = candidates
+        // Review & try top 4 highest-scoring verified candidates in case a CDN/size fails!
+        val ranked = candidates
             .distinctBy { it.imageUrl }
-            .maxByOrNull { scoreCandidate(it, clean, hint) }
-            ?.takeIf { scoreCandidate(it, clean, hint) > -20 }
-            ?: return@withContext null
+            .map { it to scoreCandidate(it, clean, hint) }
+            .filter { it.second > -20 }
+            .sortedByDescending { it.second }
+            .take(4)
 
-        finalizeImage(best, targetRes, metaFile, imgFile)
+        for ((cand, _) in ranked) {
+            finalizeImage(cand, targetRes, metaFile, imgFile)?.let { return@withContext it }
+        }
+        null
     }
 
     private fun finalizeImage(
@@ -168,7 +170,9 @@ object ImageFinderHelper {
         metaFile: File,
         imgFile: File
     ): FoundImage? {
-        val bytes = downloadBytes(best.imageUrl) ?: return null
+        val bytes = downloadBytes(best.imageUrl)
+            ?: best.fallbackUrl.takeIf { it.isNotBlank() && it != best.imageUrl }?.let { downloadBytes(it) }
+            ?: return null
         val safeDecodeCap = targetRes.maxDimPx.coerceAtMost(2048)
         val bmp = decodeScaledBitmap(bytes, maxDim = safeDecodeCap) ?: return null
         val accent = extractVibrantColor(bmp)
@@ -202,7 +206,8 @@ object ImageFinderHelper {
         val sourceUrl: String,
         val isDiagram: Boolean,
         val mimeHint: String = "",
-        val fileOrDesc: String = ""
+        val fileOrDesc: String = "",
+        val fallbackUrl: String = ""
     )
 
     private fun scoreCandidate(c: ResolvedMeta, query: String, hint: UniversalLibrary.SearchHint): Int {
@@ -252,10 +257,10 @@ object ImageFinderHelper {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("$SUMMARY_BASE$encoded").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4500
-                readTimeout = 5500
+                connectTimeout = 5000
+                readTimeout = 6000
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
+                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (https://github.com/redrealmlegit-debug/galaxy-agent)")
             }
             if (conn.responseCode !in 200..299) return null
             val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
@@ -263,13 +268,18 @@ object ImageFinderHelper {
             val orig = obj.optJSONObject("originalimage")?.optString("source", "").orEmpty()
             val thumb = obj.optJSONObject("thumbnail")?.optString("source", "").orEmpty()
             val imgUrl = pickBestThumb(orig, thumb, targetWidth) ?: return null
+            val fallback = when {
+                imgUrl != thumb && isUsableImageUrl(thumb) -> thumb
+                imgUrl != orig && isUsableImageUrl(orig) -> orig
+                else -> ""
+            }
             val title = obj.optString("title", query).ifBlank { query }
             val desc = obj.optString("description", "").trim().replaceFirstChar { it.uppercase(Locale.US) }
             val pageUrl = obj.optJSONObject("content_urls")?.optJSONObject("mobile")?.optString("page", "")
                 ?.ifBlank { obj.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page", "") ?: "" }
                 ?: "https://en.wikipedia.org/wiki/$encoded"
             val isDiag = preferDiagram || imgUrl.lowercase(Locale.US).contains(".svg")
-            ResolvedMeta(title, desc.take(52), imgUrl, pageUrl, isDiag, fileOrDesc = desc)
+            ResolvedMeta(title, desc.take(52), imgUrl, pageUrl, isDiag, fileOrDesc = desc, fallbackUrl = fallback)
         } catch (e: Exception) {
             Log.w(TAG, "Summary lookup failed for '$query': ${e.message}")
             null
@@ -280,16 +290,16 @@ object ImageFinderHelper {
 
     private fun searchWikiCandidates(query: String, targetWidth: Int, preferDiagram: Boolean): List<ResolvedMeta> {
         val enc = URLEncoder.encode(query, "UTF-8")
-        val thumbPx = targetWidth.coerceIn(320, 1280)
-        val url = "$SEARCH_BASE?action=query&generator=search&gsrsearch=$enc&gsrlimit=5&prop=pageimages|description|info&inprop=url&pithumbsize=$thumbPx&piprop=thumbnail&format=json"
+        val thumbPx = snapWikiThumbWidth(targetWidth)
+        val url = "$SEARCH_BASE?action=query&generator=search&gsrsearch=$enc&gsrlimit=6&prop=pageimages|description|info&inprop=url&pithumbsize=$thumbPx&piprop=thumbnail|original&format=json"
         var conn: HttpURLConnection? = null
         val out = mutableListOf<ResolvedMeta>()
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4500
-                readTimeout = 6000
+                connectTimeout = 5000
+                readTimeout = 6500
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
+                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (https://github.com/redrealmlegit-debug/galaxy-agent)")
             }
             if (conn.responseCode !in 200..299) return emptyList()
             val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
@@ -299,12 +309,14 @@ object ImageFinderHelper {
             while (keys.hasNext()) {
                 val p = pages.optJSONObject(keys.next()) ?: continue
                 val thumb = p.optJSONObject("thumbnail")?.optString("source", "").orEmpty()
-                if (!isUsableImageUrl(thumb)) continue
+                val orig = p.optJSONObject("original")?.optString("source", "").orEmpty()
+                val chosen = thumb.takeIf { isUsableImageUrl(it) } ?: orig.takeIf { isUsableImageUrl(it) } ?: continue
+                val fallback = orig.takeIf { it != chosen && isUsableImageUrl(it) }.orEmpty()
                 val title = p.optString("title", query)
                 val desc = p.optString("description", "").trim().replaceFirstChar { it.uppercase(Locale.US) }
                 val pageUrl = p.optString("fullurl", "https://en.wikipedia.org/wiki/${URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}")
-                val isDiag = preferDiagram || thumb.lowercase(Locale.US).contains(".svg")
-                out.add(ResolvedMeta(title, desc.take(52), thumb, pageUrl, isDiag, fileOrDesc = desc))
+                val isDiag = preferDiagram || chosen.lowercase(Locale.US).contains(".svg")
+                out.add(ResolvedMeta(title, desc.take(52), chosen, pageUrl, isDiag, fileOrDesc = desc, fallbackUrl = fallback))
             }
             out
         } catch (e: Exception) {
@@ -322,16 +334,16 @@ object ImageFinderHelper {
         preferDiagram: Boolean
     ): List<ResolvedMeta> {
         val enc = URLEncoder.encode(query, "UTF-8")
-        val thumbPx = targetWidth.coerceIn(360, 1280)
+        val thumbPx = snapWikiThumbWidth(targetWidth)
         val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=6&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=$thumbPx&format=json"
         var conn: HttpURLConnection? = null
         val out = mutableListOf<ResolvedMeta>()
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4500
-                readTimeout = 6000
+                connectTimeout = 5000
+                readTimeout = 6500
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
+                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (https://github.com/redrealmlegit-debug/galaxy-agent)")
             }
             if (conn.responseCode !in 200..299) return emptyList()
             val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
@@ -343,9 +355,12 @@ object ImageFinderHelper {
                 val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
                 val mime = info.optString("mime", "").lowercase(Locale.US)
                 if (!mime.startsWith("image/") || mime.contains("tiff") || mime.contains("pdf")) continue
-                val thumb = info.optString("thumburl", "").takeIf { isUsableImageUrl(it) }
-                    ?: info.optString("url", "").takeIf { isUsableImageUrl(it) }
+                val thumbRaw = info.optString("thumburl", "")
+                val origRaw = info.optString("url", "")
+                val chosen = thumbRaw.takeIf { isUsableImageUrl(it) }
+                    ?: origRaw.takeIf { isUsableImageUrl(it) }
                     ?: continue
+                val fallback = origRaw.takeIf { it != chosen && isUsableImageUrl(it) }.orEmpty()
                 val rawTitle = p.optString("title", query)
                     .removePrefix("File:")
                     .substringBeforeLast('.')
@@ -362,11 +377,12 @@ object ImageFinderHelper {
                     ResolvedMeta(
                         title = query.split(' ').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase(Locale.US) } },
                         subtitle = rawTitle.take(52),
-                        imageUrl = thumb,
+                        imageUrl = chosen,
                         sourceUrl = srcPage,
                         isDiagram = isDiag,
                         mimeHint = mime,
-                        fileOrDesc = "$rawTitle $desc"
+                        fileOrDesc = "$rawTitle $desc",
+                        fallbackUrl = fallback
                     )
                 )
             }
@@ -379,20 +395,35 @@ object ImageFinderHelper {
         }
     }
 
-    /** Picks rendered PNG thumb (fast download!) unless user explicitly requested 2K/4K/8K. */
-    private fun pickBestThumb(orig: String, thumb: String, targetWidth: Int): String? {
-        if (orig.lowercase(Locale.US).endsWith(".svg")) {
-            return if (isUsableImageUrl(thumb)) scaleThumbWidth(thumb, targetWidth.coerceAtMost(1024)) else null
+    /** Standard Wikimedia allowed thumbnail steps (https://w.wiki/GHai) to prevent HTTP 400 rejections. */
+    private fun snapWikiThumbWidth(targetWidth: Int): Int {
+        return when {
+            targetWidth <= 300 -> 250
+            targetWidth <= 420 -> 330
+            targetWidth <= 720 -> 500
+            targetWidth <= 1120 -> 960
+            else -> 1280
         }
-        if (isUsableImageUrl(thumb) && targetWidth <= 1920) return scaleThumbWidth(thumb, targetWidth.coerceAtMost(1024))
-        if (isUsableImageUrl(orig)) return orig
-        if (isUsableImageUrl(thumb)) return scaleThumbWidth(thumb, targetWidth)
-        return null
     }
 
-    private fun scaleThumbWidth(url: String, targetWidth: Int): String {
-        val w = targetWidth.coerceIn(280, 1920)
-        return url.replace(Regex("""/(\d{2,4})px-"""), "/${w}px-")
+    /**
+     * Picks exact verified rendered PNG/JPEG URLs returned by Wikipedia without mutating sizes
+     * into invalid Wikimedia widths (which cause HTTP 400).
+     */
+    private fun pickBestThumb(orig: String, thumb: String, targetWidth: Int): String? {
+        if (orig.lowercase(Locale.US).substringBefore('?').endsWith(".svg")) {
+            return if (isUsableImageUrl(thumb)) thumb else null
+        }
+        // Prefer Wikipedia's verified 960px/orig asset directly when user wants crisp 720p+ quality.
+        if (targetWidth >= 600 && isUsableImageUrl(orig)) {
+            return if (orig.contains("thumb.wikimedia.org")) orig else {
+                // Keep exact original for sharp display (capped at decode time)
+                orig
+            }
+        }
+        if (isUsableImageUrl(thumb)) return thumb
+        if (isUsableImageUrl(orig)) return orig
+        return null
     }
 
     /** Allows rendered `.svg.png` thumbnails while blocking raw unrendered `.svg`/`.pdf`/`.tif`. */
@@ -409,22 +440,40 @@ object ImageFinderHelper {
         return true
     }
 
-    private fun downloadBytes(url: String): ByteArray? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 7000
-                setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (image-card)")
+    private fun downloadBytes(rawUrl: String): ByteArray? {
+        var current = rawUrl.trim()
+        var redirects = 0
+        while (redirects < 4) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 6000
+                    readTimeout = 8000
+                    setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+                    setRequestProperty("User-Agent", "GalaxyAgent-Android/1.0 (https://github.com/redrealmlegit-debug/galaxy-agent)")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location").orEmpty()
+                    if (loc.isBlank()) return null
+                    current = URL(URL(current), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    Log.w(TAG, "Image HTTP $code for $current")
+                    return null
+                }
+                return conn.inputStream.use { it.readBytes() }
+            } catch (e: Exception) {
+                Log.w(TAG, "Download failed ($current): ${e.message}")
+                return null
+            } finally {
+                conn?.disconnect()
             }
-            if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes() }
-        } catch (e: Exception) {
-            Log.w(TAG, "Download failed ($url): ${e.message}")
-            null
-        } finally {
-            conn?.disconnect()
         }
+        return null
     }
 
     private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int): Bitmap? {

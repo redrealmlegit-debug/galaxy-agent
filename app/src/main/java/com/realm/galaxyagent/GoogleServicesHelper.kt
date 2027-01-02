@@ -22,6 +22,16 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 
+enum class YouTubeFeedKind(val label: String) {
+    VIDEOS("Videos"),
+    SHORTS("Shorts")
+}
+
+data class ArticlePreview(
+    val imageUrl: String = "",
+    val summary: String = ""
+)
+
 data class FeedItem(
     val title: String,
     val source: String,
@@ -29,7 +39,8 @@ data class FeedItem(
     val published: String = "",
     val thumbnailUrl: String = "",
     val summary: String = "",
-    val isVideo: Boolean = false
+    val isVideo: Boolean = false,
+    val isShort: Boolean = false
 )
 
 data class GoogleServicesStatus(
@@ -52,12 +63,13 @@ object GoogleServicesHelper {
     private const val PREF_NEWS_TOPICS = "google_news_topics"
     private const val PREF_NEWS_USE_MEMORY = "google_news_use_memory"
     private const val PREF_NEWS_TAP_DETAILS = "google_news_tap_details"
+    private const val PREF_READ_NEWS_URLS = "google_read_news_urls"
     private const val PREF_YT_CACHE_PREFIX = "yt_handle_cache_"
 
-    private val thumbCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private val thumbCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
-    private val ogImageCache = object : LruCache<String, String>(60) {}
+    private val previewCache = object : LruCache<String, ArticlePreview>(80) {}
 
     fun getStatus(context: Context): GoogleServicesStatus {
         val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
@@ -212,40 +224,107 @@ object GoogleServicesHelper {
         return runCatching { context.startActivity(intent) }.isSuccess
     }
 
-    /** Loads and caches a downsampled thumbnail bitmap on Dispatchers.IO. */
-    suspend fun loadThumbnail(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        val clean = url.trim().let {
-            if (it.startsWith("http://")) "https://" + it.removePrefix("http://") else it
-        }
-        if (!clean.startsWith("https://")) return@withContext null
-        thumbCache.get(clean)?.let { return@withContext it }
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(clean).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 5000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
-            }
-            if (conn.responseCode !in 200..299) return@withContext null
-            val bytes = conn.inputStream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0
-                while (total < 3_500_000) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    total += n
+    // ===== READ / ALREADY-READ TRACKING =====
+
+    fun getReadUrls(context: Context): Set<String> =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(PREF_READ_NEWS_URLS, emptySet())
+            ?.toSet() ?: emptySet()
+
+    fun isArticleRead(context: Context, url: String): Boolean {
+        val clean = url.trim()
+        return clean.isNotBlank() && getReadUrls(context).contains(clean)
+    }
+
+    fun setArticleRead(context: Context, url: String, read: Boolean): Set<String> {
+        val clean = url.trim()
+        if (clean.isBlank()) return getReadUrls(context)
+        val prefs = context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+        val next = getReadUrls(context).toMutableSet()
+        if (read) next.add(clean) else next.remove(clean)
+        // Keep bounded so SharedPreferences stays fast forever.
+        val bounded = if (next.size > 400) next.toList().takeLast(400).toSet() else next
+        prefs.edit().putStringSet(PREF_READ_NEWS_URLS, bounded).apply()
+        return bounded
+    }
+
+    private fun downloadImageBytes(rawUrl: String): ByteArray? {
+        var current = rawUrl.trim().replace("&amp;", "&")
+        if (current.startsWith("http://")) current = "https://" + current.removePrefix("http://")
+        if (!current.startsWith("https://")) return null
+        var redirects = 0
+        while (redirects < 4) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 6000
+                    readTimeout = 8000
+                    setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                    )
                 }
-                out.toByteArray()
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location").orEmpty()
+                    if (loc.isBlank()) return null
+                    current = URL(URL(current), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) return null
+                return conn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (total < 4_000_000) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                    out.toByteArray()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Thumbnail download failed ($current): ${e.message}")
+                return null
+            } finally {
+                conn?.disconnect()
             }
-            if (bytes.isEmpty()) return@withContext null
+        }
+        return null
+    }
+
+    /** Loads and caches a crisp downsampled thumbnail bitmap on Dispatchers.IO with fallback URLs. */
+    suspend fun loadThumbnail(url: String, fallbackUrl: String = ""): Bitmap? = withContext(Dispatchers.IO) {
+        val candidates = buildList {
+            val primary = url.trim().replace("&amp;", "&")
+            if (primary.isNotBlank()) {
+                add(primary)
+                // If YouTube maxres/sd thumb is missing on an older video, gracefully retry hqdefault/mqdefault.
+                if (primary.contains("ytimg.com/vi/")) {
+                    val vidId = Regex("""ytimg\.com/vi/([A-Za-z0-9_-]{11})/""").find(primary)?.groupValues?.get(1)
+                    if (!vidId.isNullOrBlank()) {
+                        add("https://i.ytimg.com/vi/$vidId/hqdefault.jpg")
+                        add("https://i.ytimg.com/vi/$vidId/mqdefault.jpg")
+                    }
+                }
+            }
+            if (fallbackUrl.isNotBlank()) add(fallbackUrl.trim().replace("&amp;", "&"))
+        }.distinct()
+
+        for (candidate in candidates) {
+            val key = if (candidate.startsWith("http://")) "https://" + candidate.removePrefix("http://") else candidate
+            thumbCache.get(key)?.let { return@withContext it }
+            val bytes = downloadImageBytes(candidate) ?: continue
+            if (bytes.size < 200) continue
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
             var sample = 1
-            val maxDim = 420
+            val maxDim = 720
             while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
                 sample *= 2
             }
@@ -253,67 +332,112 @@ object GoogleServicesHelper {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@withContext null
-            thumbCache.put(clean, bmp)
-            bmp
-        } catch (e: Exception) {
-            Log.w(TAG, "Thumbnail load failed ($clean): ${e.message}")
-            null
-        } finally {
-            conn?.disconnect()
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: continue
+            thumbCache.put(key, bmp)
+            return@withContext bmp
         }
+        null
     }
 
-    /** Best-effort og:image / twitter:image lookup for articles whose RSS lacked an inline thumbnail. */
-    suspend fun resolveArticleOgImage(articleUrl: String): String = withContext(Dispatchers.IO) {
+    /** Fetches both og:image/twitter:image AND preview summary (og:description / meta / first paragraph). */
+    suspend fun fetchArticlePreview(articleUrl: String): ArticlePreview = withContext(Dispatchers.IO) {
         val clean = articleUrl.trim()
-        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return@withContext ""
-        if (clean.contains("news.google.com/rss/articles", ignoreCase = true)) return@withContext ""
-        ogImageCache.get(clean)?.let { return@withContext it }
-        var conn: HttpURLConnection? = null
-        var found = ""
-        try {
-            conn = (URL(clean).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 4000
-                readTimeout = 4500
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
-            }
-            if (conn.responseCode in 200..299) {
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return@withContext ArticlePreview()
+        if (clean.contains("news.google.com/rss/articles", ignoreCase = true)) return@withContext ArticlePreview()
+        previewCache.get(clean)?.let { return@withContext it }
+
+        var current = clean
+        var redirects = 0
+        var imageFound = ""
+        var summaryFound = ""
+        while (redirects < 4) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 4500
+                    readTimeout = 5500
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                    )
+                    setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location").orEmpty()
+                    if (loc.isBlank()) break
+                    current = URL(URL(current), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) break
                 val html = conn.inputStream.bufferedReader().use { reader ->
                     val sb = StringBuilder()
                     val buf = CharArray(8192)
-                    while (sb.length < 120_000) {
+                    while (sb.length < 180_000) {
                         val n = reader.read(buf)
                         if (n <= 0) break
                         sb.append(buf, 0, n)
-                        if (sb.contains("</head>", ignoreCase = true)) break
+                        if (sb.length > 60_000 && sb.contains("</article>", ignoreCase = true)) break
                     }
                     sb.toString()
                 }
-                val m = Regex(
-                    """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
+                // 1) Image meta tag
+                val imgM = Regex(
+                    """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:url)["'][^>]+content=["']([^"']+)["']""",
                     RegexOption.IGNORE_CASE
                 ).find(html) ?: Regex(
-                    """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+                    """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:url)["']""",
                     RegexOption.IGNORE_CASE
                 ).find(html)
-                val raw = m?.groupValues?.get(1)?.trim().orEmpty()
-                if (raw.startsWith("http") &&
-                    !raw.contains("news.google", ignoreCase = true) &&
-                    !raw.contains("gstatic.com/gnews", ignoreCase = true)
+                val rawImg = imgM?.groupValues?.get(1)?.replace("&amp;", "&")?.trim().orEmpty()
+                if (rawImg.startsWith("http") &&
+                    !rawImg.contains("news.google", ignoreCase = true) &&
+                    !rawImg.contains("gstatic.com/gnews", ignoreCase = true)
                 ) {
-                    found = raw
+                    imageFound = normalizeThumbUrl(rawImg)
                 }
+
+                // 2) Summary meta tag (og:description / twitter:description / description)
+                val descM = Regex(
+                    """<meta[^>]+(?:property|name)=["'](?:og:description|twitter:description|description)["'][^>]+content=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html) ?: Regex(
+                    """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:description|twitter:description|description)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)
+                val rawDesc = stripHtml(descM?.groupValues?.get(1).orEmpty())
+                if (rawDesc.length >= 35) {
+                    summaryFound = rawDesc.take(420)
+                } else {
+                    // Fallback: first substantive <p> paragraph inside body.
+                    val pMatch = Regex("""<p[^>]*>([\s\S]{60,800}?)</p>""", RegexOption.IGNORE_CASE)
+                        .findAll(html)
+                        .map { stripHtml(it.groupValues[1]) }
+                        .firstOrNull { p ->
+                            p.length >= 55 &&
+                                !p.contains("cookie", ignoreCase = true) &&
+                                !p.contains("subscribe", ignoreCase = true) &&
+                                !p.contains("sign in", ignoreCase = true)
+                        }
+                    if (!pMatch.isNullOrBlank()) summaryFound = pMatch.take(420)
+                }
+                break
+            } catch (_: Exception) {
+                break
+            } finally {
+                conn?.disconnect()
             }
-        } catch (_: Exception) {
-            // Leave blank so UI shows clean fallback badge
-        } finally {
-            conn?.disconnect()
         }
-        ogImageCache.put(clean, found)
-        found
+        val preview = ArticlePreview(imageFound, summaryFound)
+        previewCache.put(clean, preview)
+        preview
     }
+
+    /** Backwards-compatible helper returning only the article's og:image URL. */
+    suspend fun resolveArticleOgImage(articleUrl: String): String =
+        fetchArticlePreview(articleUrl).imageUrl
 
     /** Builds the user's personalized context query from explicit topic + saved interests + Memories. */
     fun buildPersonalizedNewsQuery(context: Context, explicitTopic: String = ""): String {
@@ -341,35 +465,116 @@ object GoogleServicesHelper {
         return parts.distinctBy { it.lowercase(Locale.US) }.take(4).joinToString(" OR ")
     }
 
+    private fun extractKeywords(text: String): List<String> {
+        val stop = setOf(
+            "the", "and", "for", "with", "that", "this", "from", "have", "into", "over", "after",
+            "about", "what", "when", "your", "will", "says", "said", "more", "than", "just", "here",
+            "latest", "news", "today", "india", "world", "update", "updates", "report", "new", "best"
+        )
+        return text.lowercase(Locale.US)
+            .split(Regex("""[^a-z0-9+]+"""))
+            .filter { it.length >= 3 && it !in stop }
+            .distinct()
+    }
+
+    private fun selectRichFeedsForContext(context: Context, query: String): List<Pair<String, String>> {
+        val l = query.lowercase(Locale.US)
+        val region = getNewsRegion(context).uppercase(Locale.US)
+        val feeds = mutableListOf<Pair<String, String>>()
+        val wantsTech = Regex("""\b(?:android|ai|tech|phone|samsung|galaxy|pixel|google|apple|iphone|app|software|chip|laptop|gaming|game)\b""").containsMatchIn(l)
+        val wantsSports = Regex("""\b(?:cricket|ipl|sport|sports|football|match|world cup|fifa|tennis|f1)\b""").containsMatchIn(l)
+        val wantsSpace = Regex("""\b(?:space|nasa|isro|rocket|mars|moon|science|astronomy|orbit)\b""").containsMatchIn(l)
+
+        if (wantsTech || l.isBlank()) {
+            feeds.add("Gadgets 360" to "https://feeds.feedburner.com/gadgets360-latest")
+            feeds.add("BBC Tech" to "https://feeds.bbci.co.uk/news/technology/rss.xml")
+            feeds.add("Android Police" to "https://www.androidpolice.com/feed/")
+            feeds.add("The Hindu Sci-Tech" to "https://www.thehindu.com/sci-tech/technology/feeder/default.rss")
+            feeds.add("The Verge" to "https://www.theverge.com/rss/index.xml")
+        }
+        if (wantsSports) {
+            feeds.add("ESPNcricinfo" to "https://www.espncricinfo.com/rss/content/story/feeds/0.xml")
+        }
+        if (wantsSpace) {
+            feeds.add("NASA" to "https://www.nasa.gov/rss/dyn/breaking_news.rss")
+        }
+        if (region == "IN" || l.isBlank()) {
+            feeds.add("NDTV Top Stories" to "https://feeds.feedburner.com/ndtvnews-top-stories")
+        }
+        feeds.add("BBC World" to "https://feeds.bbci.co.uk/news/world/rss.xml")
+        return feeds.distinctBy { it.second }
+    }
+
     /**
      * Fetches live news headlines tailored to the user's own context!
-     * Prefers Bing News RSS because it includes real thumbnails, article summaries, and direct publisher URLs;
-     * falls back to Google News RSS if Bing returns empty.
+     * Uses verified rich RSS feeds (real thumbnails + real preview summaries + direct publisher URLs),
+     * optionally blended with Bing News RSS (only when Bing returns actual XML, never HTML!).
      */
-    suspend fun fetchTopNews(context: Context, topic: String = "", limit: Int = 8): List<FeedItem> =
+    suspend fun fetchTopNews(context: Context, topic: String = "", limit: Int = 14): List<FeedItem> =
         withContext(Dispatchers.IO) {
             val region = getNewsRegion(context).ifBlank { "US" }
             val effectiveQuery = buildPersonalizedNewsQuery(context, topic)
-            val bingQuery = effectiveQuery.replace(" OR ", " ").trim().ifBlank { "latest news" }
-            val bingEncoded = URLEncoder.encode(bingQuery, "UTF-8")
-            val bingItems = parseRssFeed(
-                "https://www.bing.com/news/search?q=$bingEncoded&format=rss&cc=$region",
-                defaultSource = "News",
-                limit = limit
-            )
-            if (bingItems.isNotEmpty()) {
-                val withThumbs = bingItems.count { it.thumbnailUrl.isNotBlank() }
-                if (withThumbs > 0 || effectiveQuery.isNotBlank()) return@withContext bingItems
+            val keywords = extractKeywords(effectiveQuery)
+            val pool = mutableListOf<FeedItem>()
+
+            // 1) Try Bing News RSS for single concise keyword (skip complex OR queries which return HTML!)
+            val singleBingTopic = keywords.firstOrNull() ?: ""
+            if (singleBingTopic.isNotBlank()) {
+                val enc = URLEncoder.encode(singleBingTopic, "UTF-8")
+                pool.addAll(
+                    parseRssFeed(
+                        "https://www.bing.com/news/search?q=$enc&format=rss&cc=$region",
+                        defaultSource = "News",
+                        limit = 8
+                    )
+                )
             }
+
+            // 2) Pull rich multi-source RSS feeds with REAL thumbnails + REAL summaries!
+            val richFeeds = selectRichFeedsForContext(context, effectiveQuery)
+            for ((srcName, feedUrl) in richFeeds.take(4)) {
+                pool.addAll(parseRssFeed(feedUrl, defaultSource = srcName, limit = 12))
+                if (pool.size >= limit * 3) break
+            }
+
+            // 3) Rank items matching user's context keywords & having real thumbnails/summaries first!
+            val ranked = pool
+                .filter { it.title.isNotBlank() && it.url.isNotBlank() }
+                .distinctBy { it.title.lowercase(Locale.US).take(48) }
+                .sortedByDescending { item ->
+                    val hay = "${item.title} ${item.summary} ${item.source}".lowercase(Locale.US)
+                    var score = 0
+                    for (kw in keywords) {
+                        if (hay.contains(kw)) score += 12
+                    }
+                    if (item.thumbnailUrl.isNotBlank()) score += 8
+                    if (item.summary.length >= 40) score += 6
+                    score
+                }
+
+            if (ranked.isNotEmpty()) return@withContext ranked.take(limit)
+
+            // 4) Last resort fallback: Google News RSS
             val urlStr = if (effectiveQuery.isBlank()) {
                 "https://news.google.com/rss?hl=en-$region&gl=$region&ceid=$region:en"
             } else {
                 val q = URLEncoder.encode(effectiveQuery, "UTF-8")
                 "https://news.google.com/rss/search?q=$q&hl=en-$region&gl=$region&ceid=$region:en"
             }
-            val items = parseRssFeed(urlStr, defaultSource = "Google News", limit = limit)
-            if (items.isNotEmpty() || effectiveQuery.isBlank()) items
-            else parseRssFeed("https://news.google.com/rss?hl=en-$region&gl=$region&ceid=$region:en", defaultSource = "Google News", limit = limit)
+            parseRssFeed(urlStr, defaultSource = "Google News", limit = limit)
+        }
+
+    /** Recommends more articles relevant to a given headline/topic, excluding the current article. */
+    suspend fun fetchRelatedNews(context: Context, article: FeedItem, limit: Int = 5): List<FeedItem> =
+        withContext(Dispatchers.IO) {
+            val kws = extractKeywords("${article.title} ${article.source}").take(3)
+            val query = kws.joinToString(" ").ifBlank { article.source }
+            val candidates = fetchTopNews(context, query, limit = limit + 8)
+            val normCurTitle = article.title.lowercase(Locale.US).take(40)
+            candidates.filter { cand ->
+                cand.url != article.url &&
+                    cand.title.lowercase(Locale.US).take(40) != normCurTitle
+            }.take(limit)
         }
 
     /** Extracts a YouTube URL from arbitrary Android Share text (handles channel links, videos, Shorts, youtu.be). */
@@ -393,13 +598,11 @@ object GoogleServicesHelper {
                 val label = resolved.second?.ifBlank { cid } ?: cid
                 val saveToken = extractCleanHandle(url) ?: cid
                 appendChannel(context, saveToken)
-                // Also cache under saveToken so next fetch is instant (0 HTTP calls!).
                 val key = PREF_YT_CACHE_PREFIX + saveToken.lowercase(Locale.US).replace(Regex("""[^a-z0-9_@-]"""), "_")
                 context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(key, cid).apply()
                 true to "Added YouTube channel: $label"
             } else {
-                // Save clean URL/handle anyway so user can see it & retry, and report exact reason!
                 val fallback = extractCleanHandle(url) ?: url
                 false to "Couldn't resolve YouTube channel ($fallback): ${resolved.third ?: "network/page mismatch"}"
             }
@@ -415,14 +618,25 @@ object GoogleServicesHelper {
      * Fetches latest videos from user's YouTube subscriptions.
      * Supports plain @handles, full channel URLs, video URLs (auto-mapped to channel!), OR UC... IDs.
      */
-    suspend fun fetchYouTubeSubscriptions(context: Context, limitPerChannel: Int = 3): List<FeedItem> =
+    suspend fun fetchYouTubeSubscriptions(context: Context, limitPerChannel: Int = 8): List<FeedItem> =
         withContext(Dispatchers.IO) {
-            fetchYouTubeSubscriptionsDetailed(context, limitPerChannel).first
+            fetchYouTubeFeedDetailed(context, YouTubeFeedKind.VIDEOS, limitPerChannel).first
         }
 
     suspend fun fetchYouTubeSubscriptionsDetailed(
         context: Context,
-        limitPerChannel: Int = 3
+        limitPerChannel: Int = 12
+    ): Pair<List<FeedItem>, List<String>> =
+        fetchYouTubeFeedDetailed(context, YouTubeFeedKind.VIDEOS, limitPerChannel)
+
+    /**
+     * Fetches strictly long-form Videos (`UULF...` playlist) OR Shorts (`UUSH...` playlist)
+     * for every saved channel, with graceful fallback to filtering `channel_id=UC...`.
+     */
+    suspend fun fetchYouTubeFeedDetailed(
+        context: Context,
+        kind: YouTubeFeedKind,
+        limitPerChannel: Int = 15
     ): Pair<List<FeedItem>, List<String>> = withContext(Dispatchers.IO) {
         val rawChannels = getSavedChannels(context)
         val entries = rawChannels.split(',', '\n')
@@ -439,15 +653,34 @@ object GoogleServicesHelper {
                 errors.add("$entry: ${err ?: "channel ID not found"}")
                 continue
             }
-            val feedUrl = "https://www.youtube.com/feeds/videos.xml?channel_id=$cid"
-            val vids = parseAtomFeed(feedUrl, limitPerChannel)
-            if (vids.isEmpty()) {
-                errors.add("$entry ($cid): feed empty or blocked")
+            val playlistPrefix = if (kind == YouTubeFeedKind.SHORTS) "UUSH" else "UULF"
+            val playlistId = if (cid.startsWith("UC")) playlistPrefix + cid.removePrefix("UC") else ""
+            var items = if (playlistId.isNotBlank()) {
+                parseAtomFeed("https://www.youtube.com/feeds/videos.xml?playlist_id=$playlistId", limitPerChannel)
+            } else emptyList()
+
+            if (items.isEmpty()) {
+                val general = parseAtomFeed("https://www.youtube.com/feeds/videos.xml?channel_id=$cid", 15)
+                items = if (kind == YouTubeFeedKind.SHORTS) {
+                    general.filter { it.isShort }
+                } else {
+                    general.filter { !it.isShort }
+                }
+            }
+            if (items.isEmpty()) {
+                errors.add("$entry: no ${kind.label.lowercase(Locale.US)} found yet")
             } else {
-                all.addAll(vids)
+                all.addAll(
+                    items.map {
+                        it.copy(
+                            isVideo = true,
+                            isShort = kind == YouTubeFeedKind.SHORTS || it.isShort
+                        )
+                    }
+                )
             }
         }
-        all.sortedByDescending { it.published }.take(18) to errors
+        all.distinctBy { it.url }.sortedByDescending { it.published }.take(60) to errors
     }
 
     /** Returns Triple(channelId, channelDisplayName, errorMessage). */
@@ -604,7 +837,7 @@ object GoogleServicesHelper {
     }
 
     private fun normalizeThumbUrl(raw: String): String {
-        var clean = raw.trim()
+        var clean = raw.replace("&amp;", "&").trim()
         if (clean.isBlank()) return ""
         if (clean.startsWith("http://")) clean = "https://" + clean.removePrefix("http://")
         if (!clean.startsWith("https://")) return ""
@@ -629,11 +862,15 @@ object GoogleServicesHelper {
         try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
-                connectTimeout = 9000
-                readTimeout = 9000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
+                connectTimeout = 7000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) GalaxyAgent/1.0")
+                setRequestProperty("Accept", "application/rss+xml,application/atom+xml,application/xml,text/xml;q=0.9")
             }
             if (conn.responseCode !in 200..299) return emptyList()
+            val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+            // Bing News occasionally returns text/html for multi-word queries — skip immediately!
+            if (ct.contains("text/html")) return emptyList()
             val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
             val parser = factory.newPullParser()
             parser.setInput(conn.inputStream, "UTF-8")
@@ -644,6 +881,7 @@ object GoogleServicesHelper {
             var source = ""
             var pub = ""
             var desc = ""
+            var extraBody = ""
             var thumb = ""
             var imageText = ""
             var tag = ""
@@ -651,10 +889,17 @@ object GoogleServicesHelper {
                 when (event) {
                     XmlPullParser.START_TAG -> {
                         tag = parser.name.orEmpty().substringAfter(':').lowercase(Locale.US)
-                        if (tag == "item") {
-                            inItem = true; title = ""; link = ""; source = ""; pub = ""; desc = ""; thumb = ""; imageText = ""
+                        if (tag == "item" || tag == "entry") {
+                            inItem = true; title = ""; link = ""; source = ""; pub = ""; desc = ""; extraBody = ""; thumb = ""; imageText = ""
                         } else if (inItem) {
                             when (tag) {
+                                "link" -> {
+                                    val rel = parser.getAttributeValue(null, "rel").orEmpty()
+                                    val href = parser.getAttributeValue(null, "href").orEmpty()
+                                    if (href.isNotBlank() && (rel.isBlank() || rel == "alternate" || link.isBlank())) {
+                                        link = href
+                                    }
+                                }
                                 "thumbnail" -> {
                                     val u = parser.getAttributeValue(null, "url").orEmpty()
                                     if (u.isNotBlank() && thumb.isBlank()) thumb = u
@@ -682,36 +927,47 @@ object GoogleServicesHelper {
                         val rawTxt = parser.text.orEmpty()
                         if (rawTxt.isNotEmpty()) when (tag) {
                             "title" -> title += rawTxt
-                            "link" -> link += rawTxt
+                            "link" -> if (rawTxt.isNotBlank()) link += rawTxt
                             "source" -> source += rawTxt
-                            "pubdate" -> pub += rawTxt
-                            "description" -> desc += rawTxt
+                            "pubdate", "published", "updated" -> if (pub.isBlank()) pub += rawTxt
+                            "description", "summary" -> desc += rawTxt
+                            "encoded", "content" -> extraBody += rawTxt
                             "image" -> imageText += rawTxt
                         }
                     }
                     XmlPullParser.END_TAG -> {
                         val endTag = parser.name.orEmpty().substringAfter(':').lowercase(Locale.US)
-                        if (endTag == "item" && inItem) {
+                        if ((endTag == "item" || endTag == "entry") && inItem) {
                             inItem = false
-                            val rawTitle = title.trim()
+                            val rawTitle = stripHtml(title)
                             if (rawTitle.isNotBlank()) {
                                 val srcRaw = source.trim()
                                 val cleanTitle = if (srcRaw.isNotBlank() && rawTitle.endsWith(" - $srcRaw")) {
                                     rawTitle.removeSuffix(" - $srcRaw").trim()
-                                } else {
+                                } else if (defaultSource == "Google News" || defaultSource == "News") {
                                     rawTitle.substringBeforeLast(" - ").trim().ifBlank { rawTitle }
+                                } else {
+                                    rawTitle
                                 }
-                                val src = srcRaw.ifBlank { rawTitle.substringAfterLast(" - ", defaultSource) }
+                                val src = srcRaw.ifBlank {
+                                    if (defaultSource == "Google News") rawTitle.substringAfterLast(" - ", defaultSource)
+                                    else defaultSource
+                                }
+                                val combinedHtml = "$desc\n$extraBody"
                                 if (thumb.isBlank()) thumb = imageText.trim()
-                                if (thumb.isBlank() && desc.isNotBlank()) {
+                                if (thumb.isBlank() && combinedHtml.isNotBlank()) {
                                     Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                                        .find(desc)?.groupValues?.get(1)?.let { thumb = it }
+                                        .find(combinedHtml)?.groupValues?.get(1)?.let { thumb = it }
                                 }
-                                val rawSummary = stripHtml(desc)
-                                val summary = if (
-                                    rawSummary.equals(cleanTitle, ignoreCase = true) ||
-                                    (rawSummary.startsWith(cleanTitle, ignoreCase = true) && rawSummary.length < cleanTitle.length + src.length + 10)
-                                ) "" else rawSummary.take(320)
+                                val bestRawSummary = listOf(desc, extraBody)
+                                    .map { stripHtml(it) }
+                                    .filter { s ->
+                                        s.length >= 25 &&
+                                            !s.equals(cleanTitle, ignoreCase = true) &&
+                                            !(s.startsWith(cleanTitle, ignoreCase = true) && s.length < cleanTitle.length + src.length + 14)
+                                    }
+                                    .maxByOrNull { it.length }
+                                    .orEmpty()
                                 out.add(
                                     FeedItem(
                                         title = cleanTitle,
@@ -719,8 +975,9 @@ object GoogleServicesHelper {
                                         url = normalizeNewsUrl(link),
                                         published = pub.trim().take(22),
                                         thumbnailUrl = normalizeThumbUrl(thumb),
-                                        summary = summary,
-                                        isVideo = false
+                                        summary = bestRawSummary.take(400),
+                                        isVideo = false,
+                                        isShort = false
                                     )
                                 )
                             }
@@ -731,7 +988,7 @@ object GoogleServicesHelper {
                 event = parser.next()
             }
         } catch (e: Exception) {
-            Log.w(TAG, "RSS parse failed: ${e.message}")
+            Log.w(TAG, "RSS parse failed ($urlStr): ${e.message}")
         } finally {
             conn?.disconnect()
         }
@@ -746,7 +1003,7 @@ object GoogleServicesHelper {
                 instanceFollowRedirects = true
                 connectTimeout = 9000
                 readTimeout = 9000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile) GalaxyAgent/1.0")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) GalaxyAgent/1.0")
             }
             if (conn.responseCode !in 200..299) {
                 Log.w(TAG, "YouTube Atom HTTP ${conn.responseCode} for $urlStr")
@@ -810,6 +1067,8 @@ object GoogleServicesHelper {
                                     if (finalVidId.isNotBlank()) "https://i.ytimg.com/vi/$finalVidId/hqdefault.jpg" else ""
                                 }
                                 val cleanSummary = desc.replace(Regex("""\s+"""), " ").trim().take(280)
+                                val shortDetected = finalLink.contains("/shorts/", ignoreCase = true) ||
+                                    cleanTitle.contains("#short", ignoreCase = true)
                                 out.add(
                                     FeedItem(
                                         title = cleanTitle,
@@ -818,7 +1077,8 @@ object GoogleServicesHelper {
                                         published = pub.trim().take(10),
                                         thumbnailUrl = finalThumb,
                                         summary = cleanSummary,
-                                        isVideo = true
+                                        isVideo = true,
+                                        isShort = shortDetected
                                     )
                                 )
                             }

@@ -53,6 +53,10 @@ data class AgentBusState(
     val annotations: List<ScreenAnnotation> = emptyList(),
     val imageGallery: List<FoundImage> = emptyList(),
     val imageGallerySeq: Long = 0L,
+    val latestFeedItems: List<FeedItem> = emptyList(),
+    val latestFeedTitle: String = "",
+    val latestFeedKind: String = "",
+    val latestFeedSeq: Long = 0L,
     val activeGoal: String = "",
     val taskStartMs: Long = 0L,
     val elapsedMs: Long = 0L,
@@ -164,6 +168,23 @@ object AgentStateBus {
     fun clearImages() {
         if (_state.value.imageGallery.isNotEmpty()) {
             _state.value = _state.value.copy(imageGallery = emptyList())
+        }
+    }
+
+    fun showFeedItems(items: List<FeedItem>, title: String, kind: String) {
+        if (items.isEmpty()) return
+        val cur = _state.value
+        _state.value = cur.copy(
+            latestFeedItems = items,
+            latestFeedTitle = title,
+            latestFeedKind = kind,
+            latestFeedSeq = cur.latestFeedSeq + 1L
+        )
+    }
+
+    fun clearFeedItems() {
+        if (_state.value.latestFeedItems.isNotEmpty()) {
+            _state.value = _state.value.copy(latestFeedItems = emptyList(), latestFeedTitle = "", latestFeedKind = "")
         }
     }
 
@@ -824,29 +845,37 @@ class AgentExecutor(
             "ask_qa", "quick_answer" -> {
                 val q = action.text.ifBlank { action.target }
                 val ql = q.lowercase()
-                // Direct Google News / Discover RSS without opening Chrome!
+                // Direct personalized News RSS with real thumbnails & summaries!
                 if (Regex("""\b(?:news|discover|headlines)\b""").containsMatchIn(ql)) {
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Fetching Google News headlines...")
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Fetching personalized news...")
                     val topic = q.replace(Regex("""(?i)\b(?:tell|me|the|latest|today's|news|from|my|google|discover|headlines|please)\b"""), "").trim()
-                    val items = GoogleServicesHelper.fetchTopNews(context, topic, limit = 6)
+                    val items = GoogleServicesHelper.fetchTopNews(context, topic, limit = 16)
                     if (items.isNotEmpty()) {
-                        val summary = items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
-                        onLog("News Headlines:\n$summary")
-                        return ExecutionResult(true, summary)
+                        AgentStateBus.showFeedItems(items, if (topic.isNotBlank()) "News: $topic" else "Your News", "news")
+                        val summary = items.take(6).mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
+                        onLog("News Headlines (${items.size} with thumbnails):\n$summary")
+                        return ExecutionResult(true, "Loaded ${items.size} news articles — tap any card below!")
                     }
                 }
-                // Direct YouTube Subscriptions Atom RSS without opening YouTube!
-                if (Regex("""\b(?:what'?s\s+new|latest|new\s+videos?)\b""").containsMatchIn(ql) &&
-                    Regex("""\b(?:yt|youtube|subscription|subscriptions)\b""").containsMatchIn(ql)
+                // Direct YouTube Subscriptions (Videos OR Shorts!) without opening YouTube!
+                if (Regex("""\b(?:what'?s\s+new|latest|new\s+videos?|shorts?|load\s+vid|load\s+shorts?)\b""").containsMatchIn(ql) &&
+                    Regex("""\b(?:yt|youtube|subscription|subscriptions|shorts?|videos?)\b""").containsMatchIn(ql)
                 ) {
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Checking YouTube subscriptions...")
-                    val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
+                    val kind = if (Regex("""\bshorts?\b""").containsMatchIn(ql)) YouTubeFeedKind.SHORTS else YouTubeFeedKind.VIDEOS
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading YouTube ${kind.label}...")
+                    val (vids, errs) = GoogleServicesHelper.fetchYouTubeFeedDetailed(context, kind, limitPerChannel = 15)
                     if (vids.isNotEmpty()) {
-                        val summary = vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
-                        onLog("YouTube Subscriptions:\n$summary")
-                        return ExecutionResult(true, summary)
+                        AgentStateBus.showFeedItems(
+                            vids,
+                            "YouTube ${kind.label}",
+                            if (kind == YouTubeFeedKind.SHORTS) "shorts" else "videos"
+                        )
+                        val summary = vids.take(6).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
+                        onLog("YouTube ${kind.label} (${vids.size}):\n$summary")
+                        return ExecutionResult(true, "Loaded ${vids.size} YouTube ${kind.label.lowercase()} — tap any thumbnail to copy & open in Morphe!")
                     } else {
-                        val msg = "No YouTube channels added yet. Go to Settings → Google & Feeds and type @MKBHD (or tap a starter button)!"
+                        val msg = if (errs.isNotEmpty()) errs.joinToString("; ")
+                        else "No YouTube channels added yet. Go to Settings → Google & Feeds and add @MKBHD (or share any channel/video)!"
                         onLog(msg)
                         return ExecutionResult(false, msg)
                     }
@@ -1336,24 +1365,27 @@ class AgentExecutor(
                 val lowerSubj = subject.lowercase()
                 val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ")
 
-                // 1a) Exact textbook 2D chemical structures (0ms, zero wrong derivatives like nitrobenzene!).
-                UniversalLibrary.buildMoleculeSpec(subject)?.let { mol ->
-                    AgentStateBus.setAnnotations(
-                        listOf(
-                            ScreenAnnotation(
-                                kind = AnnotationKind.SKETCH,
-                                x1 = 0f,
-                                y1 = 0f,
-                                label = "${mol.name} — ${mol.dimensionLabel}",
-                                colorHex = mol.accentHex,
-                                normalized = true,
-                                paths = mol.paths
+                // 1a) Exact textbook 2D chemical structures ONLY for explicit "sketch ..." mode;
+                // normal "draw benzene" MUST strictly fetch & display a verified internet image!
+                if (wantsVectorOnly) {
+                    UniversalLibrary.buildMoleculeSpec(subject)?.let { mol ->
+                        AgentStateBus.setAnnotations(
+                            listOf(
+                                ScreenAnnotation(
+                                    kind = AnnotationKind.SKETCH,
+                                    x1 = 0f,
+                                    y1 = 0f,
+                                    label = "${mol.name} — ${mol.dimensionLabel}",
+                                    colorHex = mol.accentHex,
+                                    normalized = true,
+                                    paths = mol.paths
+                                )
                             )
                         )
-                    )
-                    val msg = "Drew ${mol.name} (${mol.dimensionLabel})"
-                    onLog("Success: $msg")
-                    return ExecutionResult(true, msg)
+                        val msg = "Sketched ${mol.name} (${mol.dimensionLabel})"
+                        onLog("Success: $msg")
+                        return ExecutionResult(true, msg)
+                    }
                 }
 
                 // 1b) ALWAYS draw exact mathematical geometric shapes (with user dimensions!) no matter what!
