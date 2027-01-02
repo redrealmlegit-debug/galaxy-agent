@@ -55,7 +55,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Expressive tonal palettes matching Widget themes + Ocean Teal (blended into AMOLED glass). */
+/** Expressive tonal palettes matching Widget themes + Ocean Teal (12 unified AMOLED glass themes!). */
 enum class ExpressivePalette(val displayName: String) {
     DYNAMIC("Dynamic Tonal"),
     OCEAN_TEAL("Ocean Teal"),
@@ -64,8 +64,15 @@ enum class ExpressivePalette(val displayName: String) {
     EMERALD("Sage Mint"),
     SUNSET("Warm Coral"),
     BERRY_ROSE("Berry Rose"),
+    MIDNIGHT_INDIGO("Midnight Indigo"),
+    CYBER_LIME("Cyber Lime"),
+    SOLAR_GOLD("Solar Gold"),
+    CRIMSON_NOIR("Crimson Noir"),
     OBSIDIAN("AMOLED")
 }
+
+/** Global animation speed multiplier (0.4x = cinematic, 1.0x = normal, 2.0x = ultra-snappy). */
+val LocalAnimSpeed = compositionLocalOf { 1.0f }
 
 /** Real-time blur intensity for the GPU-cached ambient backdrop layer. */
 enum class GlassBlurMode(val displayName: String, val radiusDp: Float) {
@@ -167,6 +174,50 @@ fun rememberExpressiveColors(palette: ExpressivePalette, context: Context): Expr
                 surfaceBody = Color(0x961C0B16),
                 surfaceBottom = Color(0xCC0B0409),
                 surfaceFallback = Color(0xD8200D1A),
+                borderTop = Color(0x7CFECDD3)
+            )
+            ExpressivePalette.MIDNIGHT_INDIGO -> ExpressiveColors(
+                primary = Color(0xFF818CF8),
+                secondary = Color(0xFF38BDF8),
+                tertiary = Color(0xFFA5B4FC),
+                highlight = Color(0xFF6366F1),
+                surfaceTop = Color(0x2E818CF8),
+                surfaceBody = Color(0x960D1128),
+                surfaceBottom = Color(0xCC050714),
+                surfaceFallback = Color(0xD8111632),
+                borderTop = Color(0x80C7D2FE)
+            )
+            ExpressivePalette.CYBER_LIME -> ExpressiveColors(
+                primary = Color(0xFFA3E635),
+                secondary = Color(0xFF22D3EE),
+                tertiary = Color(0xFFD9F99D),
+                highlight = Color(0xFF84CC16),
+                surfaceTop = Color(0x2AA3E635),
+                surfaceBody = Color(0x960B180E),
+                surfaceBottom = Color(0xCC050B06),
+                surfaceFallback = Color(0xD80F1E12),
+                borderTop = Color(0x7CECFCCB)
+            )
+            ExpressivePalette.SOLAR_GOLD -> ExpressiveColors(
+                primary = Color(0xFFFBBF24),
+                secondary = Color(0xFFF97316),
+                tertiary = Color(0xFFFDE68A),
+                highlight = Color(0xFFF59E0B),
+                surfaceTop = Color(0x2EFBBF24),
+                surfaceBody = Color(0x961A1308),
+                surfaceBottom = Color(0xCC0B0803),
+                surfaceFallback = Color(0xD820180A),
+                borderTop = Color(0x80FEF3C7)
+            )
+            ExpressivePalette.CRIMSON_NOIR -> ExpressiveColors(
+                primary = Color(0xFFF43F5E),
+                secondary = Color(0xFFA855F7),
+                tertiary = Color(0xFFFB7185),
+                highlight = Color(0xFFE11D48),
+                surfaceTop = Color(0x2CF43F5E),
+                surfaceBody = Color(0x981B090F),
+                surfaceBottom = Color(0xCC0A0306),
+                surfaceFallback = Color(0xD8220C14),
                 borderTop = Color(0x7CFECDD3)
             )
             ExpressivePalette.OBSIDIAN -> ExpressiveColors(

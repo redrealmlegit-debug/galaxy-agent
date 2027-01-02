@@ -456,31 +456,21 @@ class AppLauncher(private val context: Context) {
         }
     }
 
-    /** Expands common Indian station codes & short forms for Maps / Q&A (e.g. BDTS -> Bandra Terminus). */
+    /** Expands common short forms and abbreviations for Maps / Q&A. */
     fun expandLocationSlang(raw: String): String {
         val expansions = mapOf(
-            "bdts" to "Bandra Terminus",
-            "ndb" to "Nandurbar",
-            "nk" to "Nashik",
-            "nsk" to "Nashik",
-            "csmt" to "Chhatrapati Shivaji Maharaj Terminus",
-            "cst" to "CSMT Mumbai",
-            "ltt" to "Lokmanya Tilak Terminus",
-            "bct" to "Mumbai Central",
-            "mmct" to "Mumbai Central",
-            "pnq" to "Pune",
-            "pune" to "Pune",
+            "nyc" to "New York City",
+            "la" to "Los Angeles",
+            "sf" to "San Francisco",
+            "ldn" to "London",
             "del" to "New Delhi",
-            "ndls" to "New Delhi Railway Station",
             "blr" to "Bengaluru",
             "hyd" to "Hyderabad",
-            "adi" to "Ahmedabad",
-            "ngp" to "Nagpur",
-            "st" to "Surat",
-            "brc" to "Vadodara",
-            "bsl" to "Bhusaval",
-            "jlg" to "Jalgaon",
-            "bom" to "Mumbai"
+            "bom" to "Mumbai",
+            "dxb" to "Dubai",
+            "sin" to "Singapore",
+            "tok" to "Tokyo",
+            "tyo" to "Tokyo"
         )
         return raw.trim()
             .split(Regex("""\s+"""))
@@ -490,7 +480,15 @@ class AppLauncher(private val context: Context) {
             }
     }
 
-    /** Opens Google Maps directly for a place/station query (expands BDTS/NDB etc., never searches Finder). */
+    /** Instant Shizuku / PackageManager app list rescan so launches never use stale caches. */
+    fun rescanInstalledApps(): Int {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            context.packageManager.queryIntentActivities(intent, 0).size
+        }.getOrDefault(0)
+    }
+
+    /** Opens Google Maps directly for a place/location query (never searches Finder). */
     fun openMapsSearch(rawQuery: String): AppLaunchResult {
         val expanded = expandLocationSlang(rawQuery)
         val encoded = Uri.encode(expanded)

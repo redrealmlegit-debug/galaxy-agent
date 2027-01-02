@@ -15,6 +15,27 @@ object DeveloperOptionsManager {
     const val PREF_ADB_PAIR_PORT = "dev_adb_pair_port"
     const val PREF_PREFER_ADB = "dev_prefer_adb_shell"
     const val PREF_VERBOSE_COORDS = "dev_verbose_coords"
+    const val PREF_SHIZUKU_MODE = "dev_shizuku_mode"
+
+    fun isShizukuInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+        true
+    }.getOrDefault(false)
+
+    fun isShizukuModeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_SHIZUKU_MODE, false)
+
+    fun setShizukuModeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_SHIZUKU_MODE, enabled).apply()
+    }
+
+    fun openShizuku(context: Context): Boolean = runCatching {
+        val i = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") ?: return false
+        context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
 
     fun isUnlocked(context: Context): Boolean =
         context.getSharedPreferences(LlmClient.PREFS_NAME, Context.MODE_PRIVATE)

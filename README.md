@@ -128,33 +128,27 @@ adb shell am broadcast \
 
 ## 🎯 Example Commands
 
-- `"open Gallery"` / `"open Google Photos"` → launches Samsung Gallery or Google Photos directly (never clicks a home-screen Gemini widget).
-- `"open YouTube Morphe"` → punctuation-insensitive fuzzy matching launches `app.morphe.android.youtube` directly (never jumps to Play Store).
-- `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or One UI App Drawer Search bar below (never opens Play Store).
-- `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts the stopwatch or timer (never searches Google).
-- `"draw bidoof"` / `"draw taj mahal"` / `"draw ferrari"` / `"draw a horse"` → matches **all 1,025 Pokémon (Gen 1–9)** via PokéAPI official artwork (even without saying "Pokémon"), or fetches crisp real pictures for almost anything else via Wikipedia (zero API key, disk-cached with vibrant glowing card borders). Say `"sketch cat"` / `"draw pokeball"` for smooth Bézier vector outlines, or `"draw 400 + 200 on the screen"` for glowing math cards.
-- `"open WhatsApp and point at dad's chat"` → snaps the glowing **box** tightly to the exact live Accessibility bounds of Dad's chat row (never draws a random guessed box).
-- `"save the images my dad sent me in WhatsApp to gallery"` (works in chats **and groups/albums**!) → lists visible `MediaImage` thumbnails, verifies header matches the sender/group, blocks accidental **Forward / Share / Send**, and runs **`save_whatsapp_image`** (auto-reveals hidden toolbar → top-right `⋮` **More options** → nested **More / More options** submenu → **Save**).
-- `"show BDTS on the map"` → understands Indian railway codes & slangs (`BDTS` → Bandra Terminus, `NDB` → Nandurbar, `NK`/`NSK` → Nashik, `CSMT`, `LTT`, etc.) and launches Google Maps directly.
-- `"nashik to ndb distance"` → asks your configured AI API first and displays the answer; falls back to Google Search with an animated box around the answer area.
-- `"set a reminder for tomorrow at 10 pm"` → opens **Samsung Reminder**, taps the bottom bar, fills details, and completes multi-stage **Set / Done / Save / Tick (`✓`)** confirmation.
-- `"remember I prefer Poweramp"` / `"forget Poweramp"` → manages persistent memories under **Settings → Memory**.
-- `"open VidMate and download ..."` → forces high-res visual-first screenshots (`1080px`) + anti-repeat-tap guard to pick the exact video download tray icon instead of duplicate/ad download agents.
-- `"open offline games and play the first game in easy mode and win the first match"` → falls back to **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) if needed, and uses Vision AI multi-step control (`multi_tap` supported for Easter Eggs too).
-- `"set continuous alarms from 4 am to 10 am with an interval of 5 minutes, repeating every day"` → creates all daily alarms automatically via Clock.
-- `"open MovieBox and download <movie>"` → searches & downloads **1080p or lower**, checks **View Download**, and falls back to **Telegram X → iPopcorn bot** (1080p or lower, ≤ ~2 GB) if MovieBox fails.
-- **Voice, Hindi & Wispr Flow**: pick **English (IN)**, **Hindi (हिन्दी)**, or **Auto** in **Settings**, or launch **Wispr Flow** (`com.wispr.flowapp`).
-- **One UI Live Chip & Now Bar**: works even when the floating pill is OFF — displays live step progress (`3/60 • 4s`), active goal, expanded timestamped activity trail, and exact elapsed duration (live while running, frozen on completion).
-- **Visuals Category (All Themes, Icons & Effects in One Place)**:
-  - **8 Unified App & Widget Themes**: `Dynamic Tonal`, `Ocean Teal`, `Aurora`, `Lavender`, `Sage Mint`, `Warm Coral`, `Berry Rose`, and `AMOLED`.
-  - **Card Colors**: live preview card + `Default`, `Accent`, `Gradient` (with dual-color preset swatches), and `Solid`.
-  - **Material Expressive Logo & Icon Picker**: 6 switchable home-screen launcher icons (`Expressive`, `Ocean Teal`, `Lavender`, `Sage Mint`, `Sunset`, `AMOLED`) + 5 live-swappable floating pill icons (`Logo`, `Sparkle`, `Orbit`, `Crystal`, `Minimal G`).
-  - **Effects & 11 Physics Background Animations**: `Outlines`, scrolling **Top App Bar Blur**, `Backdrop Glow`, `Lightweight Mode`, and 11 continuous delta-time physics animations (no loop breaks!) with smooth crossfade transitions, **device tilt & touch/drag reactivity** everywhere — including **3D wireframe polyhedra (`Shapes`)**, **forward warp-speed (`Space`)**, **slow peaceful crystal snowfall (`Snow`, no seasonal forcing)**, **organic metaballs (`Lava lamp`)**, `Circles`, `Rings`, `Mesh`, `Grid`, `Particles`, `None`, and `Random`.
-  - **Fonts, ZIP Import, UI Scale & Restore Defaults**: pick `System`, `Comic Sans`, `Rounded`, `Serif`, `Mono`, `Condensed`, `Light`, or import any **`.zip` / `.ttf` / `.otf`** font pack, adjust **UI Scale** (`0.82×`–`1.24×`), or tap **Restore Visual Defaults**.
-- **Security & App Lock (All Modes)**: lock Galaxy Agent on launch and background return with **Fingerprint Only** (Class-3 strong biometric, **no Face unlock**), **Face & Fingerprint**, **PIN Only** (4–8 digits), **Password Only**, or **3×3 Pattern Only** (salted SHA-256).
-- **Power-User Developer Options (Locked behind Warning)**: unlock after confirming the warning dialog to check **Wireless Debugging** status, open system Wireless Debugging settings, save ADB `ip:port` + pairing port, run a live **Test TCP** check, and enable verbose node diagnostics.
-- **Always-Internet Draw**: saying `"draw <anything>"` fetches real pictures from the internet first (all 1,025 Pokémon via PokéAPI → Wikipedia → Wikimedia Commons), falling back to vector/AI sketches only if offline or explicitly asked to `"sketch"`.
-- **AI Custom Widgets**: describe a style & apps in plain English inside **Widgets** — renders multi-layered ambient glow orbs, specular glass sheen, and shortcuts integrated with **Google Apps** & **Samsung Apps**.
+- `"open Gallery"` / `"open Google Photos"` → launches the exact app directly (never taps a home-screen widget).
+- `"open Finder"` → launches **Samsung Finder** (`com.samsung.android.app.galaxyfinder`) or the One UI App Drawer Search bar.
+- `"start a stopwatch"` / `"start a 10-minute timer"` → opens **Clock** directly and starts it.
+- `"draw benzene"` / `"draw MKBHD logo"` / `"draw Mrwhosetheboss"` → smart internet search with rendered SVG thumbnails & relevance review (picks structural formulas for molecules and logos instead of random faces!).
+- `"draw all Samsung S series phones"` → opens a **generation-ordered interactive carousel** (S1 → S26 Ultra) inside the **opaque corner mini window** (tap to expand smoothly, tap outside to minimize, `⋮` for Save to Gallery / Go to source / Pin / Transparent bg / Resize!).
+- `"draw pikachu"` / `"draw charizard"` → strict official Pokédex internet artwork (1,025 Pokémon, Gen 1–9).
+- `"draw rectangle 200 by 100"` / `"draw cube 10 cm"` / `"draw circle radius 80"` → exact mathematical 2D & 3D shapes with crisp dimension labels!
+- `"who was US president in May 2024 and show me"` → answers the question AND immediately fetches & displays the verified photo.
+- `"send hi to Alex on WhatsApp at 11:15 pm"` → automatically schedules a **one-shot task** and waits until 11:15 PM (never fires immediately or repeats!).
+- `"turn off double tap to turn on screen"` → knows exact **Samsung One UI Settings** paths (Advanced features → Motions and gestures, NOT Display!).
+- `"set a reminder to study tomorrow at 11 pm"` → opens **Samsung Reminder**, sets the text **and** the Alert/Time picker, and taps Done/Save.
+- `"tell me the news"` / `"what's new on YouTube"` → reads **Google News / Discover** & **YouTube Subscriptions** directly inside Galaxy Agent via RSS (supports Google Play Services & microG ReServices!).
+- `"remember I prefer dark mode"` / `"forget dark mode"` → manages persistent memories under **Settings → Memory & Tasks**.
+- **Foldables, Flips & Tablets**: responsive two-pane **Settings** layout (menu on left, active options on right like WhatsApp Web) on unfolded foldables/tablets, plus compact scaling for flip cover screens.
+- **Continuous Multi-Turn Chat**: toggle **Continuous Chat** on Home to converse continuously using your active API key while preserving rolling context.
+- **12 Unified Themes & Custom Icon Import**: `Dynamic Tonal`, `Ocean Teal`, `Aurora`, `Lavender`, `Sage Mint`, `Warm Coral`, `Berry Rose`, `Midnight Indigo`, `Cyber Lime`, `Solar Gold`, `Crimson Noir`, and `AMOLED`, plus **custom PNG/JPEG icon import**, **Wi-Fi / Mobile Data image resolution (`240p`–`8K`)**, **Animation Speed (`0.4×–2.5×`)**, and **pick-and-throw** interactive 3D background shapes.
+- **Dark Frosted Lock Screen Now Bar**: custom high-contrast dark glassy notification card & expanded timeline view for crisp readability on both light and dark lock screens.
+- **Knox/Keystore Encrypted Security & App Lock**: primary **PIN** (optional digit scrambler), **Password**, or customizable **`2×2`–`7×7` Pattern** (with spacious sliders + tappable number badges), **previous-password check** on change, **Samsung Pass** support, instant **Biometric Convenience** (`Fingerprint only`, `Face only`, `Both`), and **Forgot Password** recovery.
+- **Power-User Developer Options**: Wireless Debugging status/launcher, TCP probe, **Shizuku Mode** (instant app-list rescan), and **direct Samsung Modes & Routines** trigger.
+- **Backup & Restore**: JSON Export/Import, automatic backup on exit (newest 5 kept), frequency selector, and optional **Include API keys** toggle (lock secrets never exported).
+- **AI Custom Widgets**: describe a style & apps in plain English inside **Widgets** — synced with all 12 app themes.
 
 ---
 

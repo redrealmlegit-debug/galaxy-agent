@@ -231,18 +231,20 @@ class ScreenAnnotationView(context: Context) : View(context) {
         progress: Float
     ) {
         val bmp = item.bitmap ?: return
-        val cardSize = min(screenW * 0.72f, screenH * 0.36f)
-        val extraH = dp(64f)
-        val cardW = cardSize + dp(28f)
-        val cardH = cardSize + extraH
+        val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.25f)
+        val maxSide = min(screenW * 0.78f, screenH * 0.38f)
+        val imgW = if (ratio >= 1f) maxSide else maxSide * ratio
+        val imgH = if (ratio >= 1f) maxSide / ratio else maxSide
+        val extraH = dp(60f)
+        val cardW = imgW + dp(24f)
+        val cardH = imgH + extraH
         val cx = screenW * 0.5f
         val cy = screenH * 0.45f
 
-        // Snappy spring-like pop overshoot on reveal.
         val pop = if (progress < 0.72f) {
-            0.78f + (progress / 0.72f) * 0.26f
+            0.74f + (progress / 0.72f) * 0.29f
         } else {
-            1.04f - ((progress - 0.72f) / 0.28f) * 0.04f
+            1.03f - ((progress - 0.72f) / 0.28f) * 0.03f
         }
 
         canvas.save()
@@ -251,31 +253,26 @@ class ScreenAnnotationView(context: Context) : View(context) {
         val top = cy - cardH * 0.5f
         rect.set(left, top, left + cardW, top + cardH)
 
-        labelBgPaint.color = Color.parseColor("#D9080D1A")
-        canvas.drawRoundRect(rect, dp(28f), dp(28f), labelBgPaint)
+        // Opaque crisp surface by default when showing images (no muddy transparency!).
+        val isTransparent = ImageOverlayPrefs.isTransparentBg(context)
+        labelBgPaint.color = if (isTransparent) Color.argb(120, 8, 13, 26) else Color.parseColor("#FF0B111E")
+        canvas.drawRoundRect(rect, dp(24f), dp(24f), labelBgPaint)
         labelBgPaint.color = Color.parseColor("#E0070C18")
 
-        // Type-colored inner radial aura glow behind artwork.
-        fillPaint.color = Color.argb(62, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-        canvas.drawCircle(cx, top + dp(18f) + cardSize * 0.5f, cardSize * 0.42f, fillPaint)
-
-        // Glowing animated border.
         path.reset()
-        path.addRoundRect(rect, dp(28f), dp(28f), Path.Direction.CW)
+        path.addRoundRect(rect, dp(24f), dp(24f), Path.Direction.CW)
         drawAnimatedPath(canvas, path, progress.coerceAtLeast(0.15f))
 
-        // Draw crisp Pokémon artwork preserving aspect ratio.
-        val imgRect = RectF(left + dp(14f), top + dp(14f), left + dp(14f) + cardSize, top + dp(14f) + cardSize)
+        val imgRect = RectF(left + dp(12f), top + dp(12f), left + dp(12f) + imgW, top + dp(12f) + imgH)
         canvas.drawBitmap(bmp, null, imgRect, null)
 
-        // Title & type subtitle inside the bottom of the card.
-        heroTextPaint.textSize = sp(19f)
-        heroSubPaint.textSize = sp(12f)
+        heroTextPaint.textSize = sp(17f)
+        heroSubPaint.textSize = sp(11.5f)
         heroSubPaint.color = baseColor
-        val title = item.label.ifBlank { "Pokémon" }
+        val title = item.label.ifBlank { "Image" }
         canvas.drawText(title, cx, imgRect.bottom + dp(20f), heroTextPaint)
         if (item.subLabel.isNotBlank()) {
-            canvas.drawText(item.subLabel, cx, imgRect.bottom + dp(38f), heroSubPaint)
+            canvas.drawText(item.subLabel, cx, imgRect.bottom + dp(37f), heroSubPaint)
         }
         heroSubPaint.color = Color.parseColor("#B0C4DE")
         canvas.restore()

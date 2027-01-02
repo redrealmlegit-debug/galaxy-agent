@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -463,18 +465,54 @@ fun CredentialSetupDialog(
     mode: AppLockMode,
     initialRows: Int,
     initialCols: Int,
+    requirePrevCheck: Boolean = false,
+    prevMode: AppLockMode = AppLockMode.OFF,
     onCancel: () -> Unit,
     onSaved: (secret: String, rows: Int, cols: Int, question: String, answer: String, recoveryCode: String) -> Unit
 ) {
-    var stage by remember { mutableStateOf(0) } // 0 = enter, 1 = confirm, 2 = recovery setup
+    val context = LocalContext.current
+    // -1 = verify previous credential, 0 = enter new, 1 = confirm new, 2 = recovery setup
+    var stage by remember { mutableIntStateOf(if (requirePrevCheck && prevMode != AppLockMode.OFF) -1 else 0) }
+    var prevInput by remember { mutableStateOf("") }
     var firstSecret by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
     var rows by remember { mutableIntStateOf(initialRows.coerceIn(2, 7)) }
     var cols by remember { mutableIntStateOf(initialCols.coerceIn(2, 7)) }
+    var editingDim by remember { mutableStateOf<String?>(null) } // "R" or "C"
+    var dimInput by remember { mutableStateOf("") }
     var secQ by remember { mutableStateOf("What is your favorite city?") }
     var secA by remember { mutableStateOf("") }
     val recoveryCode = remember { AppLockManager.generateRecoveryCode() }
+
+    if (editingDim != null) {
+        val isRows = editingDim == "R"
+        AlertDialog(
+            onDismissRequest = { editingDim = null },
+            containerColor = Color(0xFF101828),
+            title = { Text(if (isRows) "Set Pattern Rows (2–7)" else "Set Pattern Columns (2–7)", color = FrostedTokens.TextHigh, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = dimInput,
+                    onValueChange = { if (it.length <= 1 && it.all(Char::isDigit)) dimInput = it },
+                    label = { Text("Integer 2–7") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = { TextButton(onClick = { editingDim = null }) { Text("Cancel", color = FrostedTokens.TextMuted) } },
+            confirmButton = {
+                Button(onClick = {
+                    val v = dimInput.toIntOrNull()
+                    if (v != null && v in 2..7) {
+                        if (isRows) rows = v else cols = v
+                        editingDim = null
+                    }
+                }) { Text("Apply") }
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onCancel,
@@ -482,7 +520,8 @@ fun CredentialSetupDialog(
         title = {
             Text(
                 text = when (stage) {
-                    2 -> "Recovery (Forgot Password)"
+                    -1 -> "Verify Current ${prevMode.displayName}"
+                    2 -> "Recovery & Samsung Pass"
                     0 -> when (mode) {
                         AppLockMode.PIN -> "Set 4–8 Digit PIN"
                         AppLockMode.PASSWORD -> "Set Password"
@@ -496,8 +535,36 @@ fun CredentialSetupDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 when (stage) {
+                    -1 -> {
+                        Text("Enter your current ${prevMode.displayName} before setting a new lock.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                        if (prevMode == AppLockMode.PATTERN) {
+                            PatternLockPad(
+                                rows = AppLockManager.getPatternRows(context),
+                                cols = AppLockManager.getPatternCols(context)
+                            ) { seq ->
+                                if (AppLockManager.verifySecret(context, seq)) {
+                                    stage = 0
+                                    errorMsg = ""
+                                } else {
+                                    errorMsg = "Current pattern didn't match"
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = prevInput,
+                                onValueChange = { prevInput = it; errorMsg = "" },
+                                label = { Text("Current ${prevMode.displayName}") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (prevMode == AppLockMode.PIN) KeyboardType.NumberPassword else KeyboardType.Password
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                     2 -> {
                         Text("Save this one-time recovery code in case you forget your ${mode.displayName}:", color = FrostedTokens.TextMuted, fontSize = 11.sp)
                         Surface(
@@ -523,16 +590,64 @@ fun CredentialSetupDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        TextButton(onClick = {
+                            val opened = runCatching {
+                                val pkg = context.packageManager.getLaunchIntentForPackage("com.samsung.android.samsungpass")
+                                if (pkg != null) { context.startActivity(pkg); true } else false
+                            }.getOrDefault(false)
+                            if (!opened) {
+                                runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            }
+                        }) {
+                            Text("Save copy to Samsung Pass ↗", color = FrostedTokens.CyanAccent, fontSize = 11.sp)
+                        }
                     }
                     else -> {
                         if (mode == AppLockMode.PATTERN) {
                             if (stage == 0) {
-                                Text("Grid Size: ${rows} rows × ${cols} cols", color = FrostedTokens.CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("R:$rows", color = FrostedTokens.TextMuted, fontSize = 10.sp)
-                                    Slider(value = rows.toFloat(), onValueChange = { rows = it.toInt().coerceIn(2, 7) }, valueRange = 2f..7f, steps = 4, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent))
-                                    Text("C:$cols", color = FrostedTokens.TextMuted, fontSize = 10.sp)
-                                    Slider(value = cols.toFloat(), onValueChange = { cols = it.toInt().coerceIn(2, 7) }, valueRange = 2f..7f, steps = 4, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent))
+                                // Spacious full-width Rows & Cols controls (fixes Screenshot 1 overlap completely!)
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Rows", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(36.dp))
+                                        Slider(
+                                            value = rows.toFloat(),
+                                            onValueChange = { rows = Math.round(it).coerceIn(2, 7) },
+                                            valueRange = 2f..7f,
+                                            steps = 4,
+                                            modifier = Modifier.weight(1f),
+                                            colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent)
+                                        )
+                                        Surface(
+                                            color = Color(0x2800E5FF),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.border(1.dp, FrostedTokens.CyanAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).clickable {
+                                                dimInput = rows.toString(); editingDim = "R"
+                                            }
+                                        ) {
+                                            Text("$rows", color = FrostedTokens.CyanAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Cols", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(36.dp))
+                                        Slider(
+                                            value = cols.toFloat(),
+                                            onValueChange = { cols = Math.round(it).coerceIn(2, 7) },
+                                            valueRange = 2f..7f,
+                                            steps = 4,
+                                            modifier = Modifier.weight(1f),
+                                            colors = SliderDefaults.colors(thumbColor = FrostedTokens.CyanAccent, activeTrackColor = FrostedTokens.CyanAccent)
+                                        )
+                                        Surface(
+                                            color = Color(0x2800E5FF),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.border(1.dp, FrostedTokens.CyanAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).clickable {
+                                                dimInput = cols.toString(); editingDim = "C"
+                                            }
+                                        ) {
+                                            Text("$cols", color = FrostedTokens.CyanAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                    Text("Tap a number badge to type a custom value (2–7)", color = FrostedTokens.TextMuted, fontSize = 9.5.sp)
                                 }
                             }
                             Text(if (stage == 0) "Connect at least ${if (rows * cols <= 4) 3 else 4} dots" else "Draw the same pattern again", color = FrostedTokens.TextMuted, fontSize = 11.sp)
@@ -585,31 +700,52 @@ fun CredentialSetupDialog(
             TextButton(onClick = onCancel) { Text("Cancel", color = FrostedTokens.TextMuted) }
         },
         confirmButton = {
-            if (stage == 2) {
-                Button(onClick = { onSaved(firstSecret, rows, cols, secQ, secA, recoveryCode) }) {
-                    Text("Enable Lock")
-                }
-            } else if (mode != AppLockMode.PATTERN) {
-                Button(
-                    onClick = {
-                        if (draft.length < 4) {
-                            errorMsg = "Enter at least 4 characters"
-                        } else if (stage == 0) {
-                            firstSecret = draft
-                            draft = ""
-                            stage = 1
-                            errorMsg = ""
-                        } else if (draft == firstSecret) {
-                            stage = 2
+            when {
+                stage == -1 && prevMode != AppLockMode.PATTERN -> {
+                    Button(onClick = {
+                        if (AppLockManager.verifySecret(context, prevInput)) {
+                            prevInput = ""
+                            stage = 0
                             errorMsg = ""
                         } else {
-                            errorMsg = "Values didn't match — try again"
-                            draft = ""
-                            stage = 0
-                            firstSecret = ""
+                            errorMsg = "Incorrect current ${prevMode.displayName}"
                         }
+                    }) { Text("Verify") }
+                }
+                stage == 2 -> {
+                    Button(onClick = {
+                        // Notify Android Autofill / Samsung Pass to offer saving the credential!
+                        runCatching {
+                            val afm = context.getSystemService(android.view.autofill.AutofillManager::class.java)
+                            afm?.commit()
+                        }
+                        onSaved(firstSecret, rows, cols, secQ, secA, recoveryCode)
+                    }) {
+                        Text("Enable Lock")
                     }
-                ) { Text(if (stage == 0) "Next" else "Confirm") }
+                }
+                stage >= 0 && mode != AppLockMode.PATTERN -> {
+                    Button(
+                        onClick = {
+                            if (draft.length < 4) {
+                                errorMsg = "Enter at least 4 characters"
+                            } else if (stage == 0) {
+                                firstSecret = draft
+                                draft = ""
+                                stage = 1
+                                errorMsg = ""
+                            } else if (draft == firstSecret) {
+                                stage = 2
+                                errorMsg = ""
+                            } else {
+                                errorMsg = "Values didn't match — try again"
+                                draft = ""
+                                stage = 0
+                                firstSecret = ""
+                            }
+                        }
+                    ) { Text(if (stage == 0) "Next" else "Confirm") }
+                }
             }
         }
     )
@@ -752,8 +888,10 @@ fun AppLockOverlay(
         )
     }
 
-    LaunchedEffect(bioConvenience) {
-        if (bioConvenience != BiometricConvenience.NONE && AppLockManager.canUseBiometric(activity, bioConvenience)) {
+    val firedOnce = remember(bioConvenience) { mutableStateOf(false) }
+    if (!firedOnce.value && bioConvenience != BiometricConvenience.NONE && AppLockManager.canUseBiometric(activity, bioConvenience)) {
+        firedOnce.value = true
+        activity.window.decorView.post {
             triggerBio()
         }
     }

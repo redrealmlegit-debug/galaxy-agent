@@ -26,14 +26,14 @@ class ScheduledTaskReceiver : BroadcastReceiver() {
         val repeatDaily = intent.getBooleanExtra("repeat_daily", false)
         if (command.isEmpty()) return
 
-        Log.i(TAG, "Firing scheduled task #$id (autoData=$autoData): $command")
-        OverlayService.runTaskFromExternal(context, command, autoData)
-
+        Log.i(TAG, "Firing scheduled task #$id (autoData=$autoData, daily=$repeatDaily): $command")
         val scheduler = TaskScheduler(context)
         if (repeatDaily) {
             scheduler.listTasks().firstOrNull { it.id == id }?.let { scheduler.scheduleAlarm(it) }
         } else if (id != -1) {
+            // Remove BEFORE firing so any slow execution or process restart never re-fires a one-shot task!
             scheduler.removeTask(id)
         }
+        OverlayService.runTaskFromExternal(context, command, autoData)
     }
 }

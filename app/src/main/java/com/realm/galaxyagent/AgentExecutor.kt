@@ -51,6 +51,8 @@ data class AgentBusState(
     val wakeStatus: String = "Wake word off",
     val isWakeActive: Boolean = false,
     val annotations: List<ScreenAnnotation> = emptyList(),
+    val imageGallery: List<FoundImage> = emptyList(),
+    val imageGallerySeq: Long = 0L,
     val activeGoal: String = "",
     val taskStartMs: Long = 0L,
     val elapsedMs: Long = 0L,
@@ -150,6 +152,18 @@ object AgentStateBus {
     fun clearAnnotations() {
         if (_state.value.annotations.isNotEmpty()) {
             _state.value = _state.value.copy(annotations = emptyList())
+        }
+    }
+
+    fun showImages(images: List<FoundImage>) {
+        if (images.isEmpty()) return
+        val cur = _state.value
+        _state.value = cur.copy(imageGallery = images, imageGallerySeq = cur.imageGallerySeq + 1L)
+    }
+
+    fun clearImages() {
+        if (_state.value.imageGallery.isNotEmpty()) {
+            _state.value = _state.value.copy(imageGallery = emptyList())
         }
     }
 
@@ -449,10 +463,13 @@ class AgentExecutor(
                 val expectedContact = extractExpectedWhatsAppContact(command)
 
                 val contextPrefixes = mutableListOf<String>()
+                UniversalLibrary.lookupSamsungSetting(command)?.let { route ->
+                    contextPrefixes.add("✓ SAMSUNG ONE UI EXACT PATH: \"${route.title}\" is located at ${route.path}. Do NOT look in the wrong menu (e.g. Double tap to turn on/off screen is in Advanced features → Motions and gestures, NOT Display!).")
+                }
                 if (isVidMate && screenshot != null) {
-                    contextPrefixes.add("⚠ VIDMATE VISUAL MODE: Read the attached screenshot FIRST before tapping! Multiple duplicate/ad Download nodes exist in the UI tree. Ignore Sponsored cards, promo floating download agents, top-right badges, and MY FILES tab. Tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) right under the video thumbnail on the RIGHT side (left of ⋮). On the quality sheet, tap the desired quality and confirm Download.")
+                    contextPrefixes.add("⚠ VIDMATE VISUAL MODE: Read the attached screenshot FIRST before tapping! VidMate uses nested WebView/overlay players & fake/ad Download buttons. Ignore Sponsored cards, promo download agents, top-right badges, and MY FILES tab. Tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) right under the video thumbnail on the RIGHT side (left of ⋮).")
                 } else if (isVidMate) {
-                    contextPrefixes.add("⚠ VIDMATE WARNING: Screenshot unavailable—enable a Vision AI provider in Settings so Galaxy Agent can visually tell the real video download icon apart from ad/promo download agents.")
+                    contextPrefixes.add("⚠ VIDMATE NODE-TREE FALLBACK (screenshot blocked/FLAG_SECURE): Inspect the UI tree for player/detail download buttons (`btn_download`, `iv_download`, `dl_icon`, content-desc containing `Download` near the video title/right edge above comments — NEVER tap `MY FILES`, bottom nav, or ad banners with `Ad`/`Sponsored`/`Install`).")
                 }
                 if (isWhatsApp && saveGalleryGoal) {
                     val openHeader = withContext(Dispatchers.IO) { svc?.readWhatsAppHeaderTitle().orEmpty() }
@@ -806,11 +823,59 @@ class AgentExecutor(
             }
             "ask_qa", "quick_answer" -> {
                 val q = action.text.ifBlank { action.target }
+                val ql = q.lowercase()
+                // Direct Google News / Discover RSS without opening Chrome!
+                if (Regex("""\b(?:news|discover|headlines)\b""").containsMatchIn(ql)) {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Fetching Google News headlines...")
+                    val topic = q.replace(Regex("""(?i)\b(?:tell|me|the|latest|today's|news|from|my|google|discover|headlines|please)\b"""), "").trim()
+                    val items = GoogleServicesHelper.fetchTopNews(context, topic, limit = 6)
+                    if (items.isNotEmpty()) {
+                        val summary = items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
+                        onLog("News Headlines:\n$summary")
+                        return ExecutionResult(true, summary)
+                    }
+                }
+                // Direct YouTube Subscriptions Atom RSS without opening YouTube!
+                if (Regex("""\b(?:what'?s\s+new|latest|new\s+videos?)\b""").containsMatchIn(ql) &&
+                    Regex("""\b(?:yt|youtube|subscription|subscriptions)\b""").containsMatchIn(ql)
+                ) {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Checking YouTube subscriptions...")
+                    val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
+                    if (vids.isNotEmpty()) {
+                        val summary = vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
+                        onLog("YouTube Subscriptions:\n$summary")
+                        return ExecutionResult(true, summary)
+                    } else {
+                        val msg = "No YouTube channel IDs added yet. Add them in Settings → Google & Feeds to see subscription videos here."
+                        onLog(msg)
+                        return ExecutionResult(false, msg)
+                    }
+                }
+
+                val wantsShow = Regex("""\b(?:show\s*me|show|draw|picture|photo|pic|image|display)\b""").containsMatchIn(ql)
                 AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Asking AI: $q...")
                 val res = llmClient.answerQuickQuestion(q)
                 if (res.success && res.content.isNotBlank()) {
                     val ans = res.content.trim()
                     ensureOverlayForDrawing()
+                    if (wantsShow) {
+                        val subjectQuery = ans
+                            .replace(Regex("""(?i)\b(?:was|were|is|are|the|president|of|united states|us|on|in|as of|from|may|january|february|march|april|june|july|august|september|october|november|december|\d{4})\b"""), " ")
+                            .replace(Regex("""[^a-zA-Z0-9\s.'-]"""), " ")
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+                            .split(' ')
+                            .take(4)
+                            .joinToString(" ")
+                            .ifBlank { ans.take(32) }
+                        val found = ImageFinderHelper.fetchImage(context, subjectQuery)
+                            ?: ImageFinderHelper.fetchImage(context, ans.take(40))
+                        if (found != null) {
+                            AgentStateBus.showImages(listOf(found.copy(subtitle = ans.take(56))))
+                            onLog("Success: $ans (+ image shown)")
+                            return ExecutionResult(true, ans)
+                        }
+                    }
                     AgentStateBus.setAnnotations(
                         listOf(ScreenAnnotation(AnnotationKind.TEXT, 500f, 420f, label = ans.take(64), colorHex = android.graphics.Color.parseColor("#64FFDA"), normalized = true))
                     )
@@ -820,7 +885,6 @@ class AgentExecutor(
                     onLog("AI answer unavailable (${res.error}); opening Google search fallback...")
                     val g = withContext(Dispatchers.Main) { appLauncher.openGoogleSearch(q) }
                     ensureOverlayForDrawing()
-                    // Highlight the top Google answer card with a fast animated box.
                     AgentStateBus.setAnnotations(
                         listOf(ScreenAnnotation(AnnotationKind.BOX, 50f, 190f, 950f, 410f, "Answer here", android.graphics.Color.parseColor("#00E5FF"), normalized = true))
                     )
@@ -1272,57 +1336,93 @@ class AgentExecutor(
                 val lowerSubj = subject.lowercase()
                 val wantsVectorOnly = kind == "sketch" || lowerSubj.startsWith("sketch ") || lowerSubj.startsWith("outline ")
 
-                if (!wantsVectorOnly) {
-                    // 1) Full 1,025-Pokémon Pokédex (Gen 1 #0001 -> Gen 9 #1025, official artwork cached on disk!).
-                    if (kind == "draw_pokemon" || PokedexHelper.isKnownPokemon(context, subject)) {
-                        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading Pokédex: $subject...")
-                        val entry = PokedexHelper.fetchPokemon(context, subject)
-                        if (entry != null) {
-                            AgentStateBus.setAnnotations(
-                                listOf(
-                                    ScreenAnnotation(
-                                        kind = AnnotationKind.IMAGE,
-                                        x1 = 500f,
-                                        y1 = 450f,
-                                        label = entry.badgeTitle,
-                                        subLabel = entry.typesLabel,
-                                        colorHex = entry.colorHex,
-                                        normalized = true,
-                                        bitmap = entry.bitmap
-                                    )
-                                )
-                            )
-                            val msg = "Drew ${entry.badgeTitle} (${entry.typesLabel})"
-                            onLog("Success: $msg")
-                            return ExecutionResult(true, msg)
-                        }
-                    }
-
-                    // 2) Universal picture finder for EVERYTHING else (animals, cars, landmarks, heroes, food, anime, objects!).
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Finding picture: $subject...")
-                    val img = ImageFinderHelper.fetchImage(context, subject)
-                    if (img != null) {
+                // 1) ALWAYS draw exact mathematical geometric shapes (with user dimensions!) no matter what!
+                if (UniversalLibrary.isShapeRequest(subject)) {
+                    val spec = UniversalLibrary.buildShapeSpec(subject)
+                    if (spec != null) {
                         AgentStateBus.setAnnotations(
                             listOf(
                                 ScreenAnnotation(
-                                    kind = AnnotationKind.IMAGE,
-                                    x1 = 500f,
-                                    y1 = 450f,
-                                    label = img.title,
-                                    subLabel = img.subtitle,
-                                    colorHex = img.accentColor,
+                                    kind = AnnotationKind.SKETCH,
+                                    x1 = 0f,
+                                    y1 = 0f,
+                                    label = "${spec.name} (${spec.dimensionLabel})",
+                                    colorHex = spec.accentHex,
                                     normalized = true,
-                                    bitmap = img.bitmap
+                                    paths = spec.paths
                                 )
                             )
                         )
-                        val msg = "Showed ${img.title} on screen"
+                        val msg = "Drew ${spec.name} (${spec.dimensionLabel})"
                         onLog("Success: $msg")
                         return ExecutionResult(true, msg)
                     }
                 }
 
-                // 3) Built-in smooth Bézier offline vector presets (cat, horse, dog, pikachu, pokeball, etc.).
+                if (!wantsVectorOnly) {
+                    // 2) Generation/series requests (e.g. "all Samsung S series phones" -> S1..S26 Ultra in order!).
+                    val series = UniversalLibrary.expandSeriesRequest(subject)
+                    if (series != null) {
+                        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Loading ${series.first} (${series.second.size} models)...")
+                        val imgs = ImageFinderHelper.fetchSeries(context, series.second)
+                        if (imgs.isNotEmpty()) {
+                            AgentStateBus.showImages(imgs)
+                            val msg = "Showing ${imgs.size} models from ${series.first} (use Prev/Next!)"
+                            onLog("Success: $msg")
+                            return ExecutionResult(true, msg)
+                        }
+                    }
+
+                    // 3) Full 1,025-Pokémon Pokédex (strict official internet artwork — NEVER random drawings!).
+                    if (kind == "draw_pokemon" || lowerSubj.contains("pokemon") || lowerSubj.contains("pokémon") || PokedexHelper.isKnownPokemon(context, subject)) {
+                        AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Finding official Pokémon art: $subject...")
+                        val entry = PokedexHelper.fetchPokemon(context, subject)
+                        if (entry != null) {
+                            AgentStateBus.showImages(
+                                listOf(
+                                    FoundImage(
+                                        title = entry.badgeTitle,
+                                        subtitle = entry.typesLabel,
+                                        accentColor = entry.colorHex,
+                                        bitmap = entry.bitmap,
+                                        sourceUrl = "https://www.pokemon.com/us/pokedex/${entry.name.lowercase()}",
+                                        transparentFriendly = true
+                                    )
+                                )
+                            )
+                            val msg = "Showed ${entry.badgeTitle} (${entry.typesLabel})"
+                            onLog("Success: $msg")
+                            return ExecutionResult(true, msg)
+                        }
+                        // Strict internet fallback for Pokémon (never doodle random lines!).
+                        val fallbackPoke = ImageFinderHelper.fetchImage(context, "$subject pokemon")
+                        if (fallbackPoke != null) {
+                            AgentStateBus.showImages(listOf(fallbackPoke))
+                            val msg = "Showed ${fallbackPoke.title}"
+                            onLog("Success: $msg")
+                            return ExecutionResult(true, msg)
+                        }
+                        val err = "Could not find internet artwork for Pokémon \"$subject\" — check internet connection."
+                        onLog("Error: $err")
+                        return ExecutionResult(false, err)
+                    }
+
+                    // 4) Universal reviewed picture finder (Benzene SVG structure, MKBHD logo, Mrwhosetheboss, cars, animals, plants, leaders!).
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Searching & verifying image: $subject...")
+                    val img = ImageFinderHelper.fetchImage(context, subject)
+                    if (img != null) {
+                        AgentStateBus.showImages(listOf(img))
+                        val msg = "Showed ${img.title} (${ImageFinderHelper.currentTargetResolution(context).label})"
+                        onLog("Success: $msg")
+                        return ExecutionResult(true, msg)
+                    }
+                    // Strictly NO ugly random doodle fallback when user wanted a real internet picture!
+                    val err = "No verified image found on the internet for \"$subject\". Try rephrasing or check connection."
+                    onLog("Error: $err")
+                    return ExecutionResult(false, err)
+                }
+
+                // 5) Explicit vector sketch mode ("sketch cat" / "outline house").
                 val preset = SketchPresets.byName(subject)
                 if (preset != null) {
                     AgentStateBus.setAnnotations(
@@ -1338,28 +1438,14 @@ class AgentExecutor(
                             )
                         )
                     )
-                    val msg = "Drew $subject on screen!"
+                    val msg = "Sketched $subject on screen!"
                     onLog("Success: $msg")
                     ExecutionResult(true, msg)
                 } else {
-                    // 4) AI-generated vector sketch with 1 auto-retry if fewer than 3 valid strokes return.
-                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Drawing $subject...")
-                    var best: Pair<List<List<Pair<Float, Float>>>, Int>? = null
-                    var lastErr: String? = null
-                    for (attempt in 1..2) {
-                        val aiRes = llmClient.generateDrawingSketch(subject)
-                        if (aiRes.success) {
-                            val parsedPaths = parseSketchPaths(aiRes.content)
-                            if (parsedPaths != null && (best == null || parsedPaths.first.size > best.first.size)) {
-                                best = parsedPaths
-                            }
-                            if (best != null && best.first.size >= 3) break
-                        } else {
-                            lastErr = aiRes.error
-                            if (attempt == 1) break
-                        }
-                    }
-                    if (best != null && best.first.isNotEmpty()) {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Sketching $subject...")
+                    val aiRes = llmClient.generateDrawingSketch(subject)
+                    val parsedPaths = if (aiRes.success) parseSketchPaths(aiRes.content) else null
+                    if (parsedPaths != null && parsedPaths.first.isNotEmpty()) {
                         AgentStateBus.setAnnotations(
                             listOf(
                                 ScreenAnnotation(
@@ -1367,17 +1453,17 @@ class AgentExecutor(
                                     x1 = 0f,
                                     y1 = 0f,
                                     label = subject.replaceFirstChar { it.uppercase() },
-                                    colorHex = best.second,
+                                    colorHex = parsedPaths.second,
                                     normalized = true,
-                                    paths = best.first
+                                    paths = parsedPaths.first
                                 )
                             )
                         )
-                        val msg = "Drew $subject on screen (${best.first.size} strokes)!"
+                        val msg = "Sketched $subject (${parsedPaths.first.size} strokes)!"
                         onLog("Success: $msg")
                         ExecutionResult(true, msg)
                     } else {
-                        val err = "Could not draw \"$subject\": ${lastErr ?: "no image found — check internet or AI API key"}"
+                        val err = "Could not sketch \"$subject\": ${aiRes.error ?: "no valid strokes"}"
                         onLog("Error: $err")
                         ExecutionResult(false, err)
                     }

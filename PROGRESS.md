@@ -36,4 +36,8 @@ PROGRESS.md for Galaxy Agent Android App
 [x] app/src/main/java/com/realm/galaxyagent/AgentExecutor.kt (always-internet draw, grounded draw_box/point, WhatsApp save_whatsapp_image + header & Forward/Send/Share guards, live timeline & frozen elapsed time)
 [x] app/src/main/java/com/realm/galaxyagent/OverlayService.kt (live selectable pill icon refresh, delegates One UI Live Chip & Now Bar to LiveChipNotifier)
 [x] app/src/main/java/com/realm/galaxyagent/MainActivity.kt (clean searchable Settings Hub with sub-pages, BackHandler, Visuals, Security, Developer, Updates, Backup & Restore, floating blurred top bar, Material Expressive logo, 0-Hz idle recomposition, overscroll bounce, Widget Studio)
-[x] docs/icon.svg & README.md
+[x] docs/icon.svg & README.md (clean general examples, zero personal info)
+[x] app/src/main/java/com/realm/galaxyagent/UniversalLibrary.kt (exact dimensioned 2D/3D shapes, molecule/logo/creator disambiguation, S1-S26 series expansion, Samsung One UI Settings map, natural-language one-shot schedule parser)
+[x] app/src/main/java/com/realm/galaxyagent/FloatingImageWindow.kt (opaque-by-default corner mini window, smooth ease expand/collapse, tap-outside-to-minimize, X close, 3-dot Save/Source/Pin/Transparent/Resize, series carousel)
+[x] app/src/main/java/com/realm/galaxyagent/GoogleServicesHelper.kt (Google Play Services/microG ReServices detection, live Google News RSS & YouTube Subscriptions Atom feeds)
+[x] app/src/main/res/drawable/notif_glass_bg.xml & layout/notification_live_chip.xml & layout/notification_live_expanded.xml (high-contrast dark frosted-glass lock screen Now Bar & notifications)

@@ -161,6 +161,7 @@ private enum class SettingsPage(val title: String) {
     AUTOMATION("Voice & Live"),
     MEMORY_TASKS("Memory & Tasks"),
     UPDATES("Updates"),
+    GOOGLE_FEEDS("Google & Feeds"),
     BACKUP("Backup & Restore")
 }
 
@@ -357,6 +358,25 @@ class MainActivity : FragmentActivity() {
         var verboseCoords by remember { mutableStateOf(DeveloperOptionsManager.getVerboseCoords(context)) }
         var adbTestStatus by remember { mutableStateOf("") }
         var isTestingAdb by remember { mutableStateOf(false) }
+        var shizukuMode by remember { mutableStateOf(DeveloperOptionsManager.isShizukuModeEnabled(context)) }
+
+        // Image Overlay, Resolution (240p-8K), Animation Speed & Custom Icon state
+        var imgCorner by remember { mutableStateOf(ImageOverlayPrefs.getCorner(context)) }
+        var imgMiniDp by remember { mutableIntStateOf(ImageOverlayPrefs.getMiniSizeDp(context)) }
+        var imgTransparent by remember { mutableStateOf(ImageOverlayPrefs.isTransparentBg(context)) }
+        var imgStartMini by remember { mutableStateOf(ImageOverlayPrefs.getStartMini(context)) }
+        var wifiImgRes by remember { mutableStateOf(ImageFinderHelper.getWifiResolution(context)) }
+        var mobileImgRes by remember { mutableStateOf(ImageFinderHelper.getMobileResolution(context)) }
+        var animSpeed by remember { mutableFloatStateOf(ImageOverlayPrefs.getAnimSpeed(context)) }
+        var hasCustomIcon by remember { mutableStateOf(AppIconManager.hasCustomIcon(context)) }
+
+        // Continuous Chat & Google/microG Feeds state
+        var continuousChat by remember { mutableStateOf(false) }
+        var chatHistory by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+        var googleEmail by remember { mutableStateOf(GoogleServicesHelper.getStatus(context).savedEmail) }
+        var ytChannels by remember { mutableStateOf(GoogleServicesHelper.getSavedChannels(context)) }
+        var newsRegion by remember { mutableStateOf(GoogleServicesHelper.getNewsRegion(context)) }
+        var feedPreview by remember { mutableStateOf("") }
 
         val expressiveColors = rememberExpressiveColors(expressivePalette, context)
         val appFontFamily = remember(appFontChoice, customFontPath, importedFonts.size) {
@@ -625,19 +645,70 @@ class MainActivity : FragmentActivity() {
         }
 
         fun executeCommand(cmd: String) {
+            val trimmed = cmd.trim()
+            if (trimmed.isEmpty()) return
             if (busState.isRunning) {
                 appendLog("Locked: ignoring duplicate tap while running")
                 return
             }
             saveSettings(showFeedback = false)
             ensureNotifPermission()
+
+            // 1) Natural-language scheduled command (e.g. "send hi to Alex on WhatsApp at 11:15 pm")
+            //    WAITS until target time and runs strictly ONCE (unless "every day"/"daily" is specified!).
+            UniversalLibrary.parseScheduledCommand(trimmed)?.let { parsed ->
+                val task = taskScheduler.addTask(
+                    command = parsed.cleanCommand,
+                    hour = parsed.hour24,
+                    minute = parsed.minute,
+                    autoMobileData = false,
+                    repeatDaily = parsed.repeatDaily
+                )
+                scheduledTasks = taskScheduler.listTasks()
+                val modeLabel = if (parsed.repeatDaily) "daily" else "once"
+                val msg = "Scheduled for ${parsed.displayTime} ($modeLabel): \"${parsed.cleanCommand}\""
+                appendLog(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                AgentStateBus.update(status = OverlayStatus.SUCCESS, message = "Scheduled: ${parsed.displayTime} ($modeLabel)", isRunning = false)
+                commandInput = ""
+                return
+            }
+
+            // 2) Continuous Chat multi-turn mode (uses active API key with full rolling context!).
+            if (continuousChat) {
+                val userMsg = trimmed
+                chatHistory = (chatHistory + ("You" to userMsg)).takeLast(14)
+                commandInput = ""
+                scope.launch {
+                    AgentStateBus.update(status = OverlayStatus.RUNNING, message = "Chatting with ${llmMode.displayName}...", isRunning = true)
+                    val res = llmClient.chatWithHistory(chatHistory.dropLast(1), userMsg, llmMode)
+                    if (res.success && res.content.isNotBlank()) {
+                        val reply = res.content.trim()
+                        chatHistory = (chatHistory + ("Galaxy" to reply)).takeLast(14)
+                        appendLog("Galaxy: $reply")
+                        AgentStateBus.update(status = OverlayStatus.SUCCESS, message = reply.take(80), isRunning = false)
+                    } else {
+                        val err = res.error ?: "Chat failed"
+                        appendLog("Chat Error: $err")
+                        AgentStateBus.update(status = OverlayStatus.ERROR, message = err, isRunning = false)
+                    }
+                }
+                return
+            }
+
+            // 3) Shizuku instant app-list rescan so launching apps is always instant & fresh.
+            if (shizukuMode) {
+                val count = appLauncher.rescanInstalledApps()
+                appendLog("Shizuku Mode: scanned $count installed apps")
+            }
+
             if (showActionPill && overlayAllowed && !busState.isOverlayActive) {
                 OverlayService.startOverlay(context)
             }
             scope.launch {
                 try {
                     val result = executor.runCommand(
-                        rawCommand = cmd,
+                        rawCommand = trimmed,
                         mode = llmMode,
                         apiKey = currentKey(llmMode),
                         endpoint = currentEndpoint(llmMode),
@@ -725,6 +796,33 @@ class MainActivity : FragmentActivity() {
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 appendLog((if (ok) "Restore: " else "Error: ") + msg)
+            }
+        }
+
+        val googleAccountLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            val picked = res.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME).orEmpty()
+            if (picked.isNotBlank()) {
+                googleEmail = picked
+                GoogleServicesHelper.saveAccountEmail(context, picked)
+                Toast.makeText(context, "Signed in as $picked", Toast.LENGTH_SHORT).show()
+                appendLog("Connected Google/microG account: $picked")
+            }
+        }
+
+        val customIconLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) { AppIconManager.importCustomIcon(context, uri) }
+                if (ok) {
+                    hasCustomIcon = true
+                    OverlayService.refreshPillIcon(context)
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                appendLog(msg)
             }
         }
 
@@ -1104,6 +1202,42 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(
+                                        selected = continuousChat,
+                                        onClick = { continuousChat = !continuousChat },
+                                        label = { Text(if (continuousChat) "Continuous Chat ON" else "Continuous Chat", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = expressiveColors.primary.copy(alpha = 0.25f),
+                                            selectedLabelColor = expressiveColors.primary,
+                                            labelColor = FrostedTokens.TextMuted
+                                        )
+                                    )
+                                    if (chatHistory.isNotEmpty()) {
+                                        TextButton(onClick = { chatHistory = emptyList() }) {
+                                            Text("Clear (${chatHistory.size})", color = FrostedTokens.TextMuted, fontSize = 10.5.sp)
+                                        }
+                                    }
+                                }
+                                if (continuousChat && chatHistory.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color(0x48000000))
+                                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        chatHistory.takeLast(6).forEach { (role, msg) ->
+                                            Text(
+                                                text = "$role: $msg",
+                                                color = if (role == "You") expressiveColors.primary else FrostedTokens.TextHigh,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
 
                                 Surface(
                                     color = statusColor.copy(alpha = 0.14f),
@@ -1261,14 +1395,16 @@ class MainActivity : FragmentActivity() {
                             FrostedSurfaceCard(lightweight = lightweightGlass, revealIndex = 3) {
                                 Text("Quick Actions", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FrostedPill("Benzene") { commandInput = "draw benzene"; executeCommand("draw benzene") }
+                                    FrostedPill("MKBHD Logo") { commandInput = "draw mkbhd logo"; executeCommand("draw mkbhd logo") }
+                                    FrostedPill("Galaxy S Series") { commandInput = "draw all samsung s series phones"; executeCommand("draw all samsung s series phones") }
                                     FrostedPill("Pikachu") { commandInput = "draw pikachu"; executeCommand("draw pikachu") }
-                                    FrostedPill("Charizard") { commandInput = "draw charizard"; executeCommand("draw charizard") }
-                                    FrostedPill("Pokéball") { commandInput = "draw pokeball"; executeCommand("draw pokeball") }
-                                    FrostedPill("Draw Horse") { commandInput = "draw a horse"; executeCommand("draw a horse") }
-                                    FrostedPill("Draw Cat") { commandInput = "draw a cat"; executeCommand("draw a cat") }
-                                    FrostedPill("BDTS Maps") { commandInput = "show BDTS on the map"; executeCommand("show BDTS on the map") }
-                                    FrostedPill("Nashik→NDB") { commandInput = "nashik to ndb distance"; executeCommand("nashik to ndb distance") }
-                                    FrostedPill("Reminder") { commandInput = "set reminder buy milk" }
+                                    FrostedPill("Rect 200×100") { commandInput = "draw rectangle 200 by 100"; executeCommand("draw rectangle 200 by 100") }
+                                    FrostedPill("Cube 10cm") { commandInput = "draw cube 10 cm"; executeCommand("draw cube 10 cm") }
+                                    FrostedPill("Latest News") { commandInput = "tell me the news"; executeCommand("tell me the news") }
+                                    FrostedPill("YT Updates") { commandInput = "what's new on youtube"; executeCommand("what's new on youtube") }
+                                    FrostedPill("Maps Tokyo") { commandInput = "show Tokyo on the map"; executeCommand("show Tokyo on the map") }
+                                    FrostedPill("Reminder") { commandInput = "set reminder buy groceries tomorrow at 9 am" }
                                     FrostedPill("Wispr Flow") {
                                         if (!WakeWordManager.launchWisprFlow(context)) {
                                             val r = appLauncher.openPlayStoreSearch("Wispr Flow")
@@ -1278,29 +1414,20 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                     FrostedPill("Stopwatch") { commandInput = "start a stopwatch"; executeCommand("start a stopwatch") }
-                                    FrostedPill("Draw 400+200") { commandInput = "draw 400 + 200 on the screen"; executeCommand("draw 400 + 200 on the screen") }
+                                    FrostedPill("10m Timer") { commandInput = "start a 10-minute timer"; executeCommand("start a 10-minute timer") }
                                     FrostedPill("Draw Star") { commandInput = "draw a star"; executeCommand("draw a star") }
                                     FrostedPill("Google Photos") { commandInput = "open Google Photos"; executeCommand("open Google Photos") }
-                                    FrostedPill("YT Morphe") { commandInput = "open YouTube Morphe"; executeCommand("open YouTube Morphe") }
-                                    FrostedPill("Offline Games") { commandInput = "play 10,000 offline games"; executeCommand("play 10,000 offline games") }
-                                    FrostedPill("WaterSort") { commandInput = "play watersort puzzle"; executeCommand("play watersort puzzle") }
-                                    FrostedPill("10m Timer") { commandInput = "start a 10-minute timer"; executeCommand("start a 10-minute timer") }
                                     FrostedPill("Finder") { commandInput = "open Finder"; executeCommand("open Finder") }
-                                    FrostedPill("MovieBox") {
-                                        commandInput = "open MovieBox and download MOVIE_NAME in 1080p or lower, check View Download, and if it fails open Telegram X iPopcorn bot and download 1080p or lower near 2 GB"
-                                    }
                                     FrostedPill("Gallery") { commandInput = "open Gallery"; executeCommand("open Gallery") }
-                                    FrostedPill("Subway") { commandInput = "open Subway Surfers"; executeCommand("open Subway Surfers") }
                                     FrostedPill("Data ON") { executeCommand("turn on mobile data") }
                                     FrostedPill("Routines") { commandInput = "open modes and routines"; executeCommand("open modes and routines") }
                                     FrostedPill("YouTube") { commandInput = "open YouTube"; executeCommand("open YouTube") }
-                                    FrostedPill("VidMate") { commandInput = "open VidMate"; executeCommand("open VidMate") }
                                     FrostedPill("Play Music") { commandInput = "play music"; executeCommand("play music") }
                                     FrostedPill("Hotspot ON") { executeCommand("turn on mobile hotspot") }
                                     FrostedPill("Hotspot OFF") { executeCommand("turn off mobile hotspot") }
                                     FrostedPill("Flash") { executeCommand("toggle flashlight") }
                                     FrostedPill("Gallery PDF") {
-                                        commandInput = "Open Samsung Gallery, go to Camera, select top 4 photos in reverse order using long press or drag, create PDF, open three-dot More menu to Share, and send to realm airtel on WhatsApp"
+                                        commandInput = "Open Samsung Gallery, select the top 4 photos using long press or drag, create PDF, and open More menu to Share"
                                     }
                                     FrostedPill("Demo Arrow") {
                                         if (!overlayAllowed) openOverlayPermission()
@@ -1752,10 +1879,78 @@ class MainActivity : FragmentActivity() {
                             }
                         } else {
                             // ===== SETTINGS SECTION =====
-                            BackHandler(enabled = pagerState.currentPage == AppTab.SETTINGS.ordinal && settingsPage != SettingsPage.HUB) {
+                            val isWideFold = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+                            LaunchedEffect(isWideFold) {
+                                if (isWideFold && settingsPage == SettingsPage.HUB) {
+                                    settingsPage = SettingsPage.VISUALS
+                                }
+                            }
+                            BackHandler(enabled = !isWideFold && pagerState.currentPage == AppTab.SETTINGS.ordinal && settingsPage != SettingsPage.HUB) {
                                 settingsPage = SettingsPage.HUB
                             }
-                            if (settingsPage != SettingsPage.HUB) {
+                            // ColorOS Control Center leftward bouncy spring transition (GPU-composited, scaled by animSpeed!).
+                            val pageSlideX = remember { androidx.compose.animation.core.Animatable(0f) }
+                            val pageAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
+                            LaunchedEffect(settingsPage, animSpeed) {
+                                val fromLeft = settingsPage == SettingsPage.HUB
+                                pageSlideX.snapTo(if (fromLeft) -64f else 92f)
+                                pageAlpha.snapTo(0.25f)
+                                val stiff = (420f * animSpeed).coerceIn(140f, 1200f)
+                                launch {
+                                    pageSlideX.animateTo(
+                                        0f,
+                                        animationSpec = spring(dampingRatio = 0.62f, stiffness = stiff)
+                                    )
+                                }
+                                launch {
+                                    pageAlpha.animateTo(
+                                        1f,
+                                        animationSpec = tween((220f / animSpeed).toInt().coerceIn(80, 520))
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(if (isWideFold) 12.dp else 0.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                if (isWideFold) {
+                                    // Unfolded Foldable / Tablet: WhatsApp-Web-style persistent left menu pane!
+                                    FrostedSurfaceCard(
+                                        accentColor = expressiveColors.primary,
+                                        lightweight = lightweightGlass,
+                                        revealIndex = 0,
+                                        modifier = Modifier.weight(0.36f)
+                                    ) {
+                                        Text("Settings", color = FrostedTokens.TextHigh, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                        SettingsPage.values().filter { it != SettingsPage.HUB }.forEach { p ->
+                                            val sel = settingsPage == p
+                                            Surface(
+                                                color = if (sel) expressiveColors.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.fillMaxWidth().clickable { settingsPage = p }
+                                            ) {
+                                                Text(
+                                                    p.title,
+                                                    color = if (sel) expressiveColors.primary else FrostedTokens.TextHigh,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(if (isWideFold) 0.64f else 1f)
+                                        .graphicsLayer {
+                                            translationX = pageSlideX.value
+                                            alpha = pageAlpha.value
+                                        },
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                            if (!isWideFold && settingsPage != SettingsPage.HUB) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1772,7 +1967,33 @@ class MainActivity : FragmentActivity() {
                                             .background(expressiveColors.primary.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text("←", color = expressiveColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        Canvas(modifier = Modifier.size(16.dp)) {
+                                            val w = size.width
+                                            val h = size.height
+                                            val stroke = 2.2.dp.toPx()
+                                            val c = expressiveColors.primary
+                                            drawLine(
+                                                color = c,
+                                                start = Offset(w * 0.85f, h * 0.5f),
+                                                end = Offset(w * 0.16f, h * 0.5f),
+                                                strokeWidth = stroke,
+                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                            )
+                                            drawLine(
+                                                color = c,
+                                                start = Offset(w * 0.46f, h * 0.20f),
+                                                end = Offset(w * 0.16f, h * 0.5f),
+                                                strokeWidth = stroke,
+                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                            )
+                                            drawLine(
+                                                color = c,
+                                                start = Offset(w * 0.46f, h * 0.80f),
+                                                end = Offset(w * 0.16f, h * 0.5f),
+                                                strokeWidth = stroke,
+                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                            )
+                                        }
                                     }
                                     Column(Modifier.weight(1f)) {
                                         Text(settingsPage.title, color = FrostedTokens.TextHigh, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -1989,6 +2210,19 @@ class MainActivity : FragmentActivity() {
                                                 onClick = { settingsPage = SettingsPage.UPDATES }
                                             )
                                         }
+                                    }
+                                }
+
+                                // GOOGLE & FEEDS
+                                if (match("google", "microg", "sign in", "news", "discover", "youtube", "subscriptions", "feeds")) {
+                                    SettingsSectionHeader("G", "Google & Feeds")
+                                    FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 3) {
+                                        SettingsMenuRow(
+                                            glyph = "G",
+                                            title = "Google & Feeds",
+                                            subtitle = if (googleEmail.isNotBlank()) "$googleEmail • Discover News & YouTube Subs" else "Sign in with Google/microG • News & YouTube RSS",
+                                            onClick = { settingsPage = SettingsPage.GOOGLE_FEEDS }
+                                        )
                                     }
                                 }
 
@@ -2408,6 +2642,104 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
+                            // 5) Image Overlay, Mini Window, Wi-Fi/Mobile Resolution (240p-8K) & Animation Speed
+                            FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 1) {
+                                Text("Image Overlay & Resolution", color = FrostedTokens.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Images open crisp & opaque (zero muddy transparency) in a corner mini window. Tap to expand; tap outside to shrink back.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                SettingSwitchRow("Start in mini corner window", "Tap mini preview to expand smoothly into main view", imgStartMini) {
+                                    imgStartMini = it; ImageOverlayPrefs.setStartMini(context, it)
+                                }
+                                SettingSwitchRow("Transparent image background", "Off by default so photos stay vivid & razor-sharp", imgTransparent) {
+                                    imgTransparent = it; ImageOverlayPrefs.setTransparentBg(context, it)
+                                    OverlayService.refreshPillIcon(context)
+                                }
+                                Text("Corner Position", color = FrostedTokens.TextHigh, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    MiniCorner.values().forEach { c ->
+                                        FilterChip(
+                                            selected = imgCorner == c,
+                                            onClick = { imgCorner = c; ImageOverlayPrefs.setCorner(context, c) },
+                                            label = { Text(c.displayName, fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = expressiveColors.primary.copy(alpha = 0.25f),
+                                                selectedLabelColor = expressiveColors.primary,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Mini Size", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(62.dp))
+                                    Slider(
+                                        value = imgMiniDp.toFloat(),
+                                        onValueChange = { imgMiniDp = Math.round(it).coerceIn(88, 220) },
+                                        onValueChangeFinished = { ImageOverlayPrefs.setMiniSizeDp(context, imgMiniDp) },
+                                        valueRange = 88f..220f,
+                                        modifier = Modifier.weight(1f),
+                                        colors = SliderDefaults.colors(thumbColor = expressiveColors.primary, activeTrackColor = expressiveColors.primary)
+                                    )
+                                    Text("${imgMiniDp}dp", color = expressiveColors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text("Wi-Fi Image Resolution: ${wifiImgRes.label}", color = FrostedTokens.TextHigh, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ImageResolution.values().forEach { r ->
+                                        FilterChip(
+                                            selected = wifiImgRes == r,
+                                            onClick = { wifiImgRes = r; ImageFinderHelper.setWifiResolution(context, r) },
+                                            label = { Text(r.label, fontSize = 10.5.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = FrostedTokens.GreenAccent.copy(alpha = 0.24f),
+                                                selectedLabelColor = FrostedTokens.GreenAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                Text("Mobile Data Image Resolution: ${mobileImgRes.label}", color = FrostedTokens.TextHigh, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ImageResolution.values().forEach { r ->
+                                        FilterChip(
+                                            selected = mobileImgRes == r,
+                                            onClick = { mobileImgRes = r; ImageFinderHelper.setMobileResolution(context, r) },
+                                            label = { Text(r.label, fontSize = 10.5.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = FrostedTokens.AmberAccent.copy(alpha = 0.24f),
+                                                selectedLabelColor = FrostedTokens.AmberAccent,
+                                                labelColor = FrostedTokens.TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Anim Speed", color = FrostedTokens.TextMuted, fontSize = 11.sp, modifier = Modifier.width(68.dp))
+                                    Slider(
+                                        value = animSpeed,
+                                        onValueChange = { animSpeed = (Math.round(it * 10f) / 10f).coerceIn(0.4f, 2.5f) },
+                                        onValueChangeFinished = { ImageOverlayPrefs.setAnimSpeed(context, animSpeed) },
+                                        valueRange = 0.4f..2.5f,
+                                        modifier = Modifier.weight(1f),
+                                        colors = SliderDefaults.colors(thumbColor = expressiveColors.primary, activeTrackColor = expressiveColors.primary)
+                                    )
+                                    Text("${String.format(Locale.US, "%.1f", animSpeed)}×", color = expressiveColors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text("Controls expand-from-pill, image expand/collapse, and bouncy menu transition speeds.", color = FrostedTokens.TextMuted, fontSize = 10.sp)
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FrostedButton("Import Custom Icon", Modifier.weight(1f)) {
+                                        customIconLauncher.launch(arrayOf("image/*"))
+                                    }
+                                    if (hasCustomIcon) {
+                                        OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = {
+                                            AppIconManager.clearCustomIcon(context)
+                                            hasCustomIcon = false
+                                            OverlayService.refreshPillIcon(context)
+                                            Toast.makeText(context, "Custom icon removed", Toast.LENGTH_SHORT).show()
+                                        }) { Text("Reset Icon", color = FrostedTokens.AmberAccent, fontSize = 11.sp) }
+                                    }
+                                }
+                            }
+
                             } // end VISUALS
 
                             if (settingsPage == SettingsPage.SECURITY) {
@@ -2660,9 +2992,34 @@ class MainActivity : FragmentActivity() {
                                 if (devUnlocked) {
                                     val wifiAdbOn = remember(resumeTick) { DeveloperOptionsManager.isWirelessDebuggingOn(context) }
                                     val usbAdbOn = remember(resumeTick) { DeveloperOptionsManager.isUsbDebuggingOn(context) }
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val shizukuInstalled = remember(resumeTick) { DeveloperOptionsManager.isShizukuInstalled(context) }
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         FrostedStatusChip(if (wifiAdbOn) "Wireless ADB ON" else "Wireless ADB OFF", if (wifiAdbOn) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent)
                                         FrostedStatusChip(if (usbAdbOn) "USB ADB ON" else "USB ADB OFF", if (usbAdbOn) FrostedTokens.GreenAccent else FrostedTokens.TextMuted)
+                                        FrostedStatusChip(if (shizukuInstalled) "Shizuku Ready" else "Shizuku Missing", if (shizukuInstalled) FrostedTokens.CyanAccent else FrostedTokens.TextMuted)
+                                    }
+                                    SettingSwitchRow(
+                                        "Shizuku Mode (Instant App Scan)",
+                                        "Rescans your installed apps list on every command for instant app launching",
+                                        shizukuMode
+                                    ) {
+                                        shizukuMode = it
+                                        DeveloperOptionsManager.setShizukuModeEnabled(context, it)
+                                        if (it) {
+                                            val count = appLauncher.rescanInstalledApps()
+                                            Toast.makeText(context, "Scanned $count apps for instant launch", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FrostedButton(if (shizukuInstalled) "Open Shizuku" else "Install Shizuku", Modifier.weight(1f)) {
+                                            if (!DeveloperOptionsManager.openShizuku(context)) {
+                                                appLauncher.openPlayStoreSearch("Shizuku")
+                                            }
+                                        }
+                                        FrostedButton("Direct Modes & Routines", Modifier.weight(1f)) {
+                                            val res = appLauncher.openModesAndRoutines()
+                                            appendLog(res.message)
+                                        }
                                     }
                                     OutlinedTextField(
                                         value = adbHost,
@@ -3044,7 +3401,7 @@ class MainActivity : FragmentActivity() {
                                         value = memoryDraft,
                                         onValueChange = { memoryDraft = it },
                                         label = { Text("Add a memory") },
-                                        placeholder = { Text("e.g. I live in Nashik, prefer Poweramp") },
+                                        placeholder = { Text("e.g. Prefer dark mode, use Metric units") },
                                         singleLine = true,
                                         colors = fieldColors,
                                         shape = RoundedCornerShape(14.dp),
@@ -3370,6 +3727,96 @@ class MainActivity : FragmentActivity() {
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             } // end BACKUP
+
+                            if (settingsPage == SettingsPage.GOOGLE_FEEDS) {
+                                val gStatus = remember(resumeTick, googleEmail) { GoogleServicesHelper.getStatus(context) }
+                                SettingsSectionHeader("G", "Google Account & microG")
+                                FrostedSurfaceCard(accentColor = expressiveColors.primary, lightweight = lightweightGlass, revealIndex = 0) {
+                                    Text(gStatus.serviceLabel, color = if (gStatus.gmsInstalled) FrostedTokens.GreenAccent else FrostedTokens.AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (googleEmail.isNotBlank()) "Signed in: $googleEmail" else "Sign in with Google or microG ReServices (zero-key RSS feeds work even without signing in!)",
+                                        color = FrostedTokens.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = expressiveColors.primary, contentColor = Color.Black),
+                                            onClick = {
+                                                runCatching {
+                                                    googleAccountLauncher.launch(GoogleServicesHelper.buildAccountPickerIntent(context))
+                                                }.onFailure {
+                                                    Toast.makeText(context, "No Google/microG account picker available", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        ) { Text(if (googleEmail.isBlank()) "Sign in with Google" else "Switch Account", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                        if (googleEmail.isNotBlank()) {
+                                            OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = {
+                                                googleEmail = ""
+                                                GoogleServicesHelper.saveAccountEmail(context, "")
+                                            }) { Text("Sign Out", color = FrostedTokens.TextMuted, fontSize = 11.sp) }
+                                        }
+                                    }
+                                }
+
+                                SettingsSectionHeader("📰", "Discover News & YouTube Feeds")
+                                FrostedSurfaceCard(accentColor = FrostedTokens.CyanAccent, lightweight = lightweightGlass, revealIndex = 1) {
+                                    Text("Ask \"tell me the news\" or \"what's new on YouTube\" to read headlines directly inside Galaxy Agent without opening Chrome or YouTube.", color = FrostedTokens.TextMuted, fontSize = 11.sp)
+                                    OutlinedTextField(
+                                        value = newsRegion,
+                                        onValueChange = { newsRegion = it.uppercase(Locale.ROOT).take(2); GoogleServicesHelper.saveNewsRegion(context, newsRegion) },
+                                        label = { Text("News Region (e.g. IN, US, GB)") },
+                                        singleLine = true,
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = ytChannels,
+                                        onValueChange = { ytChannels = it; GoogleServicesHelper.saveChannels(context, it) },
+                                        label = { Text("YouTube Subscription Channel IDs (comma-separated UC...)") },
+                                        placeholder = { Text("UCBJycsmduvYEL83R_U4JriQ, UCMiJRAwDNSNzuYeN2uWa0pA") },
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = FrostedTokens.CyanAccent, contentColor = Color.Black),
+                                            onClick = {
+                                                scope.launch {
+                                                    feedPreview = "Loading news headlines..."
+                                                    val items = GoogleServicesHelper.fetchTopNews(context, limit = 6)
+                                                    feedPreview = if (items.isEmpty()) "No headlines loaded — check internet."
+                                                    else items.mapIndexed { i, it -> "${i + 1}. ${it.title} (${it.source})" }.joinToString("\n")
+                                                }
+                                            }
+                                        ) { Text("Load News", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                        OutlinedButton(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            onClick = {
+                                                scope.launch {
+                                                    feedPreview = "Checking YouTube subscriptions..."
+                                                    val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
+                                                    feedPreview = if (vids.isEmpty()) "Add UC... YouTube channel IDs above to see latest videos."
+                                                    else vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
+                                                }
+                                            }
+                                        ) { Text("Load YT Subs", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
+                                    }
+                                    if (feedPreview.isNotBlank()) {
+                                        Surface(color = Color(0x44000000), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Text(feedPreview, color = FrostedTokens.TextHigh, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+                                        }
+                                    }
+                                }
+                            } // end GOOGLE_FEEDS
+                                } // end detail Column
+                            } // end foldable Row
                         }
 
                         Spacer(Modifier.height(24.dp))
@@ -3396,6 +3843,8 @@ class MainActivity : FragmentActivity() {
                     mode = setupMode,
                     initialRows = patternRows,
                     initialCols = patternCols,
+                    requirePrevCheck = appLockMode != AppLockMode.OFF,
+                    prevMode = appLockMode,
                     onCancel = { pendingLockSetupMode = null },
                     onSaved = { secret, r, c, q, a, code ->
                         patternRows = r

@@ -298,15 +298,24 @@ fun AnimatedExpressiveBackground(
                     b.ry += b.vry * dt
                     b.rz += b.vrz * dt
 
-                    // Touch repulsion impulse shared by all animations!
+                    // Touch pick-and-throw physics shared by all animations!
                     if (tEnergy > 0.04f) {
                         val dx = b.x - tx
                         val dy = (b.y - ty) * (ch / cw.coerceAtLeast(1f))
                         val d = hypot(dx, dy)
-                        if (d < 0.24f && d > 0.004f) {
-                            val push = ((0.24f - d) / 0.24f) * tEnergy * dt * 0.65f
-                            b.vx += (dx / d) * push + (touchState.vxPx / cw.coerceAtLeast(1f)) * 0.08f * dt
-                            b.vy += (dy / d) * push * 0.65f + (touchState.vyPx / ch.coerceAtLeast(1f)) * 0.08f * dt
+                        if (touchState.active && d < 0.14f) {
+                            // Softly pull/carry grabbed shape with finger and impart throw velocity!
+                            val grab = ((0.14f - d) / 0.14f) * dt * 7.5f
+                            val nvx = (touchState.vxPx / cw.coerceAtLeast(1f)) * 0.45f
+                            val nvy = (touchState.vyPx / ch.coerceAtLeast(1f)) * 0.45f
+                            b.vx += ((tx - b.x) * grab + nvx * 0.35f)
+                            b.vy += ((ty - b.y) * grab + nvy * 0.35f)
+                            b.vrx += (nvx - nvy) * 1.8f
+                            b.vry += (nvy + nvx) * 1.6f
+                        } else if (d < 0.28f && d > 0.004f) {
+                            val push = ((0.28f - d) / 0.28f) * tEnergy * dt * 0.55f
+                            b.vx += (dx / d) * push + (touchState.vxPx / cw.coerceAtLeast(1f)) * 0.16f * dt
+                            b.vy += (dy / d) * push * 0.7f + (touchState.vyPx / ch.coerceAtLeast(1f)) * 0.16f * dt
                             b.vrx += push * 4.5f
                             b.vry -= push * 3.8f
                         }
@@ -316,7 +325,7 @@ fun AnimatedExpressiveBackground(
                         BgAnimationType.SNOW -> {
                             // Slow, peaceful dreamy snowfall with gentle tilt wind sway (no forced speed!).
                             val targetVy = 0.022f + (b.size * 0.016f)
-                            val sway = sin(simTime.floatValue * 0.65f + b.phase) * 0.016f + gx * 0.048f
+                            val sway = sin(simTime.floatValue * 0.65f + b.phase) * 0.016f + gx.coerceIn(-0.45f, 0.45f) * 0.036f
                             b.vx += (sway - b.vx) * (dt * 1.4f)
                             b.vy += (targetVy - b.vy) * (dt * 1.5f)
                             b.x = (b.x + b.vx * dt + 1.08f) % 1.08f - 0.04f
@@ -341,9 +350,9 @@ fun AnimatedExpressiveBackground(
                         }
 
                         BgAnimationType.PARTICLES -> {
-                            // Rising luminous sparks with tilt drift.
+                            // Rising luminous sparks with gentle tilt drift.
                             val targetVy = -(0.028f + b.size * 0.022f)
-                            b.vx += (gx * 0.055f + sin(simTime.floatValue + b.phase) * 0.012f - b.vx) * dt * 1.6f
+                            b.vx += (gx.coerceIn(-0.45f, 0.45f) * 0.042f + sin(simTime.floatValue + b.phase) * 0.012f - b.vx) * dt * 1.6f
                             b.vy += (targetVy - b.vy) * dt * 1.4f
                             b.x = (b.x + b.vx * dt + 1.1f) % 1.1f - 0.05f
                             b.y += b.vy * dt
@@ -354,32 +363,33 @@ fun AnimatedExpressiveBackground(
                         }
 
                         BgAnimationType.SHAPES, BgAnimationType.CIRCLES, BgAnimationType.LAVA_LAMP, BgAnimationType.MESH -> {
-                            // Independent momentum + gentle tilt gravity + smooth elastic wall bounce!
-                            b.vx += gx * 0.024f * dt
-                            b.vy += gy * 0.020f * dt
-                            // Keep subtle autonomous drift & cap runaway speeds.
-                            val damp = 1f - (dt * 0.25f)
+                            // Gentle capped tilt (never crams shapes into a corner when lying down!) + soft centering spring!
+                            val cgx = gx.coerceIn(-0.38f, 0.38f)
+                            val cgy = gy.coerceIn(-0.38f, 0.38f)
+                            b.vx += (cgx * 0.008f + (0.5f - b.x) * 0.014f) * dt
+                            b.vy += (cgy * 0.007f + (0.5f - b.y) * 0.014f) * dt
+                            // Keep subtle autonomous drift & allow lively throw speeds (up to 0.65!).
+                            val damp = 1f - (dt * 0.45f)
                             b.vx *= damp
                             b.vy *= damp
                             val spd = hypot(b.vx, b.vy)
-                            val minSpd = if (anim == BgAnimationType.LAVA_LAMP) 0.014f else 0.018f
-                            val maxSpd = if (anim == BgAnimationType.LAVA_LAMP) 0.075f else 0.14f
+                            val minSpd = if (anim == BgAnimationType.LAVA_LAMP) 0.012f else 0.016f
+                            val maxSpd = if (anim == BgAnimationType.LAVA_LAMP) 0.14f else 0.65f
                             if (spd < minSpd) {
-                                b.vx += cos(b.phase + simTime.floatValue * 0.2f) * minSpd * dt * 1.8f
-                                b.vy += sin(b.phase + simTime.floatValue * 0.2f) * minSpd * dt * 1.8f
+                                b.vx += cos(b.phase + simTime.floatValue * 0.22f) * minSpd * dt * 1.9f
+                                b.vy += sin(b.phase + simTime.floatValue * 0.22f) * minSpd * dt * 1.9f
                             } else if (spd > maxSpd) {
                                 val s = maxSpd / spd
                                 b.vx *= s; b.vy *= s
                             }
                             b.x += b.vx * dt
                             b.y += b.vy * dt
-                            if (b.x < -0.05f) { b.x = -0.05f; b.vx = kotlin.math.abs(b.vx) }
-                            if (b.x > 1.05f) { b.x = 1.05f; b.vx = -kotlin.math.abs(b.vx) }
-                            if (b.y < -0.04f) { b.y = -0.04f; b.vy = kotlin.math.abs(b.vy) }
-                            if (b.y > 1.04f) { b.y = 1.04f; b.vy = -kotlin.math.abs(b.vy) }
-                            // Calm down excess angular spin gradually.
-                            b.vrx = b.vrx * (1f - dt * 0.4f) + (if (b.vrx >= 0f) 0.18f else -0.18f) * dt * 0.4f
-                            b.vry = b.vry * (1f - dt * 0.4f) + (if (b.vry >= 0f) 0.22f else -0.22f) * dt * 0.4f
+                            if (b.x < 0.03f) { b.x = 0.03f; b.vx = kotlin.math.abs(b.vx) * 0.85f }
+                            if (b.x > 0.97f) { b.x = 0.97f; b.vx = -kotlin.math.abs(b.vx) * 0.85f }
+                            if (b.y < 0.04f) { b.y = 0.04f; b.vy = kotlin.math.abs(b.vy) * 0.85f }
+                            if (b.y > 0.96f) { b.y = 0.96f; b.vy = -kotlin.math.abs(b.vy) * 0.85f }
+                            b.vrx = b.vrx * (1f - dt * 0.45f) + (if (b.vrx >= 0f) 0.18f else -0.18f) * dt * 0.45f
+                            b.vry = b.vry * (1f - dt * 0.45f) + (if (b.vry >= 0f) 0.22f else -0.22f) * dt * 0.45f
                         }
 
                         BgAnimationType.RINGS, BgAnimationType.GRID, BgAnimationType.NONE, BgAnimationType.RANDOM -> Unit

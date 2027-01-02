@@ -79,4 +79,35 @@ object AppIconManager {
         PillIconStyle.FROST -> R.drawable.ic_pill_frost
         PillIconStyle.MINIMAL_G -> R.drawable.ic_launcher_monochrome
     }
+
+    private fun customIconFile(context: Context): java.io.File =
+        java.io.File(context.filesDir, "custom_pill_icon.png")
+
+    fun hasCustomIcon(context: Context): Boolean = customIconFile(context).exists()
+
+    fun getCustomIconBitmap(context: Context): android.graphics.Bitmap? {
+        val f = customIconFile(context)
+        if (!f.exists()) return null
+        return runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+    }
+
+    fun importCustomIcon(context: Context, uri: android.net.Uri): Pair<Boolean, String> {
+        return try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return false to "Could not read selected image"
+            val raw = stream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                ?: return false to "Unsupported image format"
+            val scaled = android.graphics.Bitmap.createScaledBitmap(raw, 256, 256, true)
+            customIconFile(context).outputStream().use { out ->
+                scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            true to "Custom icon imported & applied to pill/header!"
+        } catch (e: Exception) {
+            false to "Import failed: ${e.message}"
+        }
+    }
+
+    fun clearCustomIcon(context: Context) {
+        runCatching { customIconFile(context).delete() }
+    }
 }

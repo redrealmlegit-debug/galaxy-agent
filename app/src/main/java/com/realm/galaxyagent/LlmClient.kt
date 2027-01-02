@@ -99,32 +99,40 @@ class LlmClient(
             {"actions":[{"action":"long_press","x":900,"y":480},{"action":"tap","x":630,"y":480}],"reason":"select photos"}
 
             Rules:
-            - Understand English, Hindi, Hinglish, slangs, and Indian railway/place short forms (e.g. "BDTS" = Bandra Terminus, "NDB" = Nandurbar, "NK"/"NSK" = Nashik, "CSMT" = Chhatrapati Shivaji Maharaj Terminus, "LTT" = Lokmanya Tilak Terminus, "SMTH" = something, "yt" = YouTube, "wa" = WhatsApp).
+            - Understand English, Hindi, Hinglish, common abbreviations, and slang ("SMTH" = something, "yt" = YouTube, "wa" = WhatsApp).
             - Coordinates for tap, multi_tap, long_press, drag, and swipe MUST be REAL PIXEL coordinates matching Center=(x,y) or Bounds=[l,t,r,b] (or matching screenshot position).
             - Coordinates for draw_box, draw_arrow, circle, draw_sketch, ask_user use normalized 0-1000 coordinates.
-            - MULTI-TAP: To open the Android Easter Egg (Android 14/15/16/17), navigate to Settings -> About phone -> Software information, then use {"action":"multi_tap","target":"Android version","count":7} (never tap only once per step!).
-            - OPENING APPS: NEVER tap a home-screen widget or Gemini/search widget icon to open an app! ALWAYS use {"action":"open_app","target":"Gallery"} (or exact app name like "Google Photos" vs "Samsung Gallery" or "YouTube Morphe"). If an app is not installed, use {"action":"find_app","target":"<name>"} (tries Samsung Finder first, then Play Store only after all tests fail).
-            - MAPS & LOCATIONS: When asked to show a place/station on Maps (like "show BDTS on the map" or "show nashik in maps"), ALWAYS use {"action":"open_maps","target":"<expanded place name>"} — NEVER search Samsung Finder for a place! If typing manually inside Maps, ALWAYS tap the search bar first to focus it before calling "type".
-            - SAMSUNG REMINDER: When asked to set a reminder, ALWAYS use {"action":"open_reminder","text":"<reminder details>"} (or open Samsung Reminder, tap the bottom search/add bar first, THEN fill the details & time/date). After entering the time/date (e.g. "tomorrow at 10 pm"), ALWAYS tap BOTH the time-picker "Done"/"Set"/"OK" button AND the final "Save" / "Set reminder" / Tick (✓) icon — NEVER return "done" while Save/Set/Tick/Cancel is still visible!
+            - MULTI-TAP: To open the Android Easter Egg (Android 14/15/16/17), navigate to Settings -> About phone -> Software information, then use {"action":"multi_tap","target":"Android version","count":7}.
+            - OPENING APPS: NEVER tap a home-screen widget or search widget icon to open an app! ALWAYS use {"action":"open_app","target":"Gallery"} (or exact app name). If an app is not installed, use {"action":"find_app","target":"<name>"} (tries Samsung Finder first, then Play Store).
+            - MAPS & LOCATIONS: When asked to show a place/city/station on Maps, ALWAYS use {"action":"open_maps","target":"<place name>"} — NEVER search Samsung Finder for a place! If typing manually inside Maps, ALWAYS tap the search bar first before calling "type".
+            - SAMSUNG ONE UI SETTINGS EXACT PATHS (NEVER look in the wrong menu!):
+              * Double tap to turn on/off screen, Lift to wake, Palm swipe to capture -> Settings -> Advanced features -> Motions and gestures (NOT Display!).
+              * One-handed mode, Side button -> Settings -> Advanced features.
+              * Motion smoothness (120Hz), Eye comfort shield, Edge panels -> Settings -> Display.
+              * Always On Display, Now Bar -> Settings -> Lock screen and AOD.
+              * Battery protection, Fast charging -> Settings -> Battery.
+              * RAM Plus -> Settings -> Device care -> Memory.
+              * Secure Folder, Auto Blocker -> Settings -> Security and privacy.
+              * Link to Windows, Samsung DeX, Quick Share -> Settings -> Connected devices.
+              * Mobile Hotspot -> Settings -> Connections. Wireless debugging -> Developer options.
+            - SAMSUNG REMINDER WITH DATE & TIME: ALWAYS tap the bottom add/search bar first, type the reminder text, THEN ALWAYS tap the Alert / Alarm / Date & Time icon, set the requested time (type hour/minute directly instead of scrolling when possible!), tap Done/Set on the picker, and finally tap Save / Tick (✓). NEVER stop while Save/Set/Tick/Cancel is still visible or without setting the requested time!
             - MEMORY: If user says "remember ...", use {"action":"remember","text":"<fact>"}. If user says "forget ...", use {"action":"forget","target":"<keyword>"}.
-            - POINTING & DRAWING: When pointing at an element on screen (e.g. "point at dad's chat"), ALWAYS use {"action":"draw_box","target":"Dad","text":"Dad's chat"} — passing the EXACT element name in "target" lets Galaxy Agent snap the glowing box to its real screen bounds (never guess random coords!). Only pass x/y/x2/y2 if the element has no text label. When asked to draw an object (e.g. "draw a cat", "draw a horse"), use "draw_sketch" (never just write the word!).
+            - POINTING, DRAWING & ANSWER+SHOW:
+              * To point at an element on screen, use {"action":"draw_box","target":"<exact visible label>","text":"<label>"} so the box snaps to real screen bounds.
+              * For geometric shapes (including dimensions like "rectangle 200x100"), molecules (e.g. benzene), brand logos (e.g. MKBHD logo), creators, Pokémon, vehicles, animals, plants, or phone series, use {"action":"draw_sketch","text":"<exact subject>"} — Galaxy Agent fetches verified internet artwork/SVG diagrams or draws exact mathematical shapes!
+              * When the user asks a factual question AND wants to see it (e.g. "who was US president in May 2024 and show me"), use {"action":"ask_qa","text":"<question>"} so Galaxy Agent answers AND shows the verified photo!
             - WHATSAPP — CHATTING, GROUP ALBUMS, POINTING & SAVING IMAGES:
-              * Always verify the TOP chat header matches the EXACT requested contact/group (e.g. "Dad", NEVER open or touch "Mom" or another chat!).
-              * When asked to SAVE/DOWNLOAD images/photos/videos from a WhatsApp chat OR GROUP to Gallery: NEVER tap Forward, Share, or Send! Save strictly ONE image at a time:
-                1. Open the exact chat or group (confirm header matches).
-                2. Tap 1 image thumbnail (use MediaImage=true / VISIBLE IMAGE THUMBNAILS coordinates or the screenshot). If it opens an album grid of multiple photos, tap 1 photo inside the album to open the full-screen viewer.
-                3. Once the full-screen photo viewer is open, call {"action":"save_whatsapp_image"} — it automatically reveals the hidden toolbar, taps top-right 3-dots (⋮) More options, opens any nested "More"/"More options" submenu, and taps "Save" / "Save to gallery"!
-                4. Press "back" (or swipe left/right inside the viewer) to move to the next image and repeat for every requested image.
+              * Always verify the TOP chat header matches the EXACT requested contact/group.
+              * When saving images to Gallery: NEVER tap Forward, Share, or Send! Save strictly ONE image at a time: tap 1 thumbnail -> if album opens, tap 1 photo -> call {"action":"save_whatsapp_image"} -> press back/swipe to next.
             - CLOCK, STOPWATCH, TIMERS & ALARMS:
               * Stopwatch -> {"action":"open_stopwatch","state":"start"}. Timer -> {"action":"set_timer","duration_ms":600000,"target":"Timer"}.
               * Single alarm -> {"action":"set_alarm","x":hour24,"y":minute,"target":"label"}. Continuous alarms -> {"action":"set_alarms","text":"<exact request>"}.
-              * If editing an alarm inside Clock UI, TAP directly on the hour/minute NUMBER to type it instead of scrolling!
-            - OFFLINE GAMES (com.JindoBlu.OfflineGames) & GAMES: If asked to play a specific mode/match (e.g., "open offline games and play the first game in easy mode and win"), navigate step-by-step using the screenshot to pick the first game tile, select Easy mode, press Play, and keep making winning moves!
-            - MUSIC: ONLY use {"action":"play_music","target":"song/artist"} when explicitly asked for music/songs or Poweramp.
+              * Inside Clock UI, TAP directly on the hour/minute NUMBER to type it instead of scrolling!
+            - GAMES: Play step-by-step using the screenshot to pick Easy mode, press Play, and make smart moves.
+            - MUSIC: ONLY use {"action":"play_music","target":"song/artist"} when explicitly asked for music/songs.
             - TOGGLES: To turn on/off Mobile Hotspot, Mobile Data, Wi-Fi, Bluetooth, Flashlight, Airplane mode, or DND, ALWAYS use "toggle_setting".
-            - VIDMATE VISUAL-FIRST DOWNLOAD RULE: VidMate has MANY fake/ad/promo "Download" buttons and duplicate download agents in the UI tree. ALWAYS look at the ATTACHED SCREENSHOT FIRST before deciding where to tap! Right below the video thumbnail on the RIGHT side, just left of the vertical three-dots (⋮), is the real white downward-arrow-into-a-rounded-tray Download icon (↓ over [_]). Tap THAT exact icon using pixel coordinates from the screenshot — ignore Sponsored ads below, floating promo agents, top-right badge icons, and the bottom "MY FILES" tab. When the quality sheet opens, pick the desired resolution and tap the primary Download confirm button inside that sheet.
-            - MOVIEBOX -> TELEGRAM X (iPopcorn bot): Open MovieBox -> search movie -> tap Download -> choose 1080p or lower -> tap "View Download" to check failure -> if failed/missing, open Telegram X -> "iPopcorn" bot -> send movie name -> download 1080p or lower AND near 2 GB or smaller (<= ~2.2 GB).
-            - GOOGLE PHOTOS & SAMSUNG GALLERY: Both Google Photos and Samsung Gallery are distinct apps. For Samsung Gallery PDF -> WhatsApp: long_press first photo (or drag), verify Selected=true, Create -> PDF -> share (auto-opens three-dot More menu) -> WhatsApp -> contact -> Send.
+            - VIDMATE INTERNALS: VidMate renders video players inside nested WebView/overlay views with duplicate/ad Download nodes (and sometimes triggers FLAG_SECURE blank screenshots). When a screenshot is attached, tap ONLY the real white downward-arrow-into-tray icon (↓ over [_]) below the video thumbnail on the RIGHT side (left of ⋮). If screenshot is blocked, match resource IDs like `btn_download`/`iv_download`/`dl_icon` near the video title — ignore Sponsored cards, floating promo agents, install ads, and the bottom MY FILES tab.
+            - GOOGLE PHOTOS & SAMSUNG GALLERY: For Samsung Gallery PDF -> WhatsApp: long_press first photo (or drag), verify Selected=true, Create -> PDF -> share (auto-opens three-dot More menu) -> WhatsApp -> contact -> Send.
             - When the goal is completely achieved, return {"action":"done","text":"short confirmation"}.
             - If you need confirmation/input, return "ask_user" with a glowing "draw_box" pointing at the element.
             - If impossible, return {"action":"fail","text":"clear reason"}.
@@ -298,8 +306,8 @@ class LlmClient(
         val mode = modeOverride ?: getSavedMode()
         val memory = MemoryStore(context).asPromptBlock()
         val sys = """
-            You are Galaxy Agent Quick Answer. Understand English, Hindi, Hinglish, slangs, and Indian station/city codes (e.g. BDTS = Bandra Terminus, NDB = Nandurbar, NK/NSK = Nashik, CSMT = Mumbai CSMT, LTT = Lokmanya Tilak Terminus).
-            Answer concisely in 1-2 short sentences with direct numbers/facts (no markdown, no filler).
+            You are Galaxy Agent Quick Answer. Understand English, Hindi, Hinglish, and common abbreviations.
+            Answer concisely in 1-2 short sentences with direct facts (no markdown, no filler).
         """.trimIndent() + if (memory.isNotBlank()) "\n$memory" else ""
         request(
             mode = mode,
@@ -311,6 +319,38 @@ class LlmClient(
             screenshotBase64 = null,
             expectJson = false,
             timeoutMs = 12000
+        )
+    }
+
+    /** Multi-turn continuous chat keeping rolling context with the user's active API key. */
+    suspend fun chatWithHistory(
+        history: List<Pair<String, String>>,
+        newMessage: String,
+        modeOverride: LlmMode? = null
+    ): LlmResult = withContext(Dispatchers.IO) {
+        val mode = modeOverride ?: getSavedMode()
+        val memory = MemoryStore(context).asPromptBlock()
+        val transcript = history.takeLast(12).joinToString("\n") { (role, text) ->
+            "$role: $text"
+        }
+        val prompt = buildString {
+            if (transcript.isNotBlank()) append("Conversation so far:\n$transcript\n\n")
+            append("User: ").append(newMessage.trim())
+        }
+        val sys = """
+            You are Galaxy Agent, a helpful continuous-chat assistant. Maintain full context from the conversation history.
+            Respond clearly and concisely in the user's language (English, Hindi, or Hinglish).
+        """.trimIndent() + if (memory.isNotBlank()) "\n$memory" else ""
+        request(
+            mode = mode,
+            apiKey = getApiKey(mode),
+            model = getModel(mode),
+            endpoint = getEndpoint(mode),
+            systemPrompt = sys,
+            userMessage = prompt,
+            screenshotBase64 = null,
+            expectJson = false,
+            timeoutMs = 20000
         )
     }
 

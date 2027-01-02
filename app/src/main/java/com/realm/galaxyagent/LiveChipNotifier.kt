@@ -166,6 +166,38 @@ object LiveChipNotifier {
             }
         }
 
+        val collapsed = android.widget.RemoteViews(context.packageName, R.layout.notification_live_chip).apply {
+            setTextViewText(R.id.notif_title, title)
+            setTextViewText(R.id.notif_subtitle, text.take(120))
+            setTextViewText(R.id.notif_chip, chipText)
+            setTextColor(R.id.notif_chip, accentHex)
+        }
+        val expanded = android.widget.RemoteViews(context.packageName, R.layout.notification_live_expanded).apply {
+            setTextViewText(R.id.notif_exp_title, title)
+            setTextViewText(R.id.notif_exp_chip, chipText)
+            setTextColor(R.id.notif_exp_chip, accentHex)
+            setTextViewText(R.id.notif_exp_body, bigBody)
+            setTextViewText(R.id.notif_exp_action, if (st.isRunning || st.isLiveActive) "Stop" else "Close")
+            setOnClickPendingIntent(R.id.notif_exp_action, stopPending)
+            when {
+                st.isRunning && st.currentStep > 0 && st.maxSteps > 0 ->
+                    setProgressBar(R.id.notif_exp_progress, st.maxSteps, st.currentStep.coerceIn(0, st.maxSteps), false)
+                st.isRunning ->
+                    setProgressBar(R.id.notif_exp_progress, 100, 0, true)
+                st.status == OverlayStatus.ERROR ->
+                    setProgressBar(R.id.notif_exp_progress, 100, 100, false)
+                else ->
+                    setProgressBar(R.id.notif_exp_progress, 100, 100, false)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setColorStateList(
+                    R.id.notif_exp_progress,
+                    "setProgressTintList",
+                    android.content.res.ColorStateList.valueOf(accentHex)
+                )
+            }
+        }
+
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_ID)
         } else {
@@ -184,29 +216,18 @@ object LiveChipNotifier {
             .setOnlyAlertOnce(true)
             .setOngoing(st.isRunning || st.isLiveActive || st.isWakeActive || st.isOverlayActive)
             .setContentIntent(openPending)
-            .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(context, android.R.drawable.ic_media_pause),
-                    if (st.isRunning || st.isLiveActive) "Stop" else "Close",
-                    stopPending
-                ).build()
-            )
-            .setStyle(Notification.BigTextStyle().setBigContentTitle(title).bigText(bigBody))
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(expanded)
+            .setCustomHeadsUpContentView(collapsed)
+            .setStyle(Notification.DecoratedCustomViewStyle())
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setColorized(st.isRunning || st.isLiveActive)
+            builder.setColorized(false)
         }
         if (st.isRunning && st.taskStartMs > 0L) {
             builder.setWhen(st.taskStartMs).setShowWhen(true).setUsesChronometer(true)
         } else {
             builder.setUsesChronometer(false)
-        }
-        if (st.isRunning && st.currentStep > 0 && st.maxSteps > 0) {
-            builder.setProgress(st.maxSteps, st.currentStep.coerceIn(0, st.maxSteps), false)
-        } else if (st.isRunning) {
-            builder.setProgress(100, 0, true)
-        } else if (st.status == OverlayStatus.SUCCESS && st.maxSteps > 0) {
-            builder.setProgress(st.maxSteps, st.maxSteps, false)
         }
 
         // Safely invoke Android 16 / One UI 7+ promoted Live Update / Now Bar methods if present.

@@ -140,6 +140,10 @@ object WidgetCatalog {
             ExpressivePalette.EMERALD -> Triple(AndroidColor.parseColor("#6EE7B7"), AndroidColor.parseColor("#071D1A"), AndroidColor.parseColor("#030B0A"))
             ExpressivePalette.SUNSET -> Triple(AndroidColor.parseColor("#FCD34D"), AndroidColor.parseColor("#24140D"), AndroidColor.parseColor("#0D0706"))
             ExpressivePalette.BERRY_ROSE -> Triple(AndroidColor.parseColor("#FDA4AF"), AndroidColor.parseColor("#240C18"), AndroidColor.parseColor("#0B0409"))
+            ExpressivePalette.MIDNIGHT_INDIGO -> Triple(AndroidColor.parseColor("#818CF8"), AndroidColor.parseColor("#0D1128"), AndroidColor.parseColor("#050714"))
+            ExpressivePalette.CYBER_LIME -> Triple(AndroidColor.parseColor("#A3E635"), AndroidColor.parseColor("#0B180E"), AndroidColor.parseColor("#050B06"))
+            ExpressivePalette.SOLAR_GOLD -> Triple(AndroidColor.parseColor("#FBBF24"), AndroidColor.parseColor("#1A1308"), AndroidColor.parseColor("#0B0803"))
+            ExpressivePalette.CRIMSON_NOIR -> Triple(AndroidColor.parseColor("#F43F5E"), AndroidColor.parseColor("#1B090F"), AndroidColor.parseColor("#0A0306"))
             ExpressivePalette.OBSIDIAN -> Triple(AndroidColor.parseColor("#E2E8F0"), AndroidColor.parseColor("#0B0E17"), AndroidColor.parseColor("#020307"))
         }
     }

@@ -133,6 +133,8 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayRoot: LinearLayout? = null
     private var annotationView: ScreenAnnotationView? = null
+    private var floatingImageWindow: FloatingImageWindow? = null
+    private var lastImageSeq: Long = 0L
     private var orbView: ImageView? = null
     private var statusView: TextView? = null
     private var liveButton: TextView? = null
@@ -298,12 +300,20 @@ class OverlayService : Service() {
                 updateNotification("Game Mode stopped")
             }
             ACTION_REFRESH_PILL_ICON -> {
-                val pillStyle = AppIconManager.getSavedPillIcon(this)
-                orbView?.setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
+                val custom = AppIconManager.getCustomIconBitmap(this)
+                if (custom != null) {
+                    orbView?.setImageBitmap(custom)
+                } else {
+                    val pillStyle = AppIconManager.getSavedPillIcon(this)
+                    orbView?.setImageResource(AppIconManager.resolvePillDrawableRes(pillStyle))
+                }
+                floatingImageWindow?.refreshStyleIfVisible()
             }
             ACTION_STOP_ALL -> {
                 AgentStateBus.requestStop()
                 AgentStateBus.clearAnnotations()
+                floatingImageWindow?.dismiss()
+                AgentStateBus.clearImages()
                 gameModeJob?.cancel()
                 voiceResponder.stopSpeaking()
                 wakeWordManager.stop()
@@ -317,6 +327,8 @@ class OverlayService : Service() {
 
     private fun ensureOverlaysAttached() {
         if (!canDrawOverlays(this)) return
+        val wm = windowManager ?: return
+        if (floatingImageWindow == null) floatingImageWindow = FloatingImageWindow(this, wm)
         if (annotationView == null) attachAnnotationOverlay()
         if (overlayRoot == null) attachOverlay()
     }
@@ -328,9 +340,12 @@ class OverlayService : Service() {
         voiceResponder.shutdown()
         wakeWordManager.destroy()
         stateCollectorJob?.cancel()
+        floatingImageWindow?.dismiss()
+        floatingImageWindow = null
         detachOverlay()
         detachAnnotationOverlay()
         AgentStateBus.clearAnnotations()
+        AgentStateBus.clearImages()
         AgentStateBus.update(isOverlayActive = false, isLiveActive = false, isWakeActive = false, wakeStatus = "Mic off")
         serviceScope.cancel()
         super.onDestroy()
@@ -465,6 +480,11 @@ class OverlayService : Service() {
                 wakeButton?.text = if (st.isWakeActive) "Mic ON" else "Wake"
 
                 annotationView?.setAnnotations(st.annotations)
+                if (st.imageGallery.isNotEmpty() && st.imageGallerySeq != lastImageSeq) {
+                    lastImageSeq = st.imageGallerySeq
+                    ensureOverlaysAttached()
+                    floatingImageWindow?.show(st.imageGallery)
+                }
                 if (st.annotations.isNotEmpty() && st.status != OverlayStatus.WARNING) {
                     autoClearJob?.cancel()
                     autoClearJob = serviceScope.launch {
@@ -644,8 +664,35 @@ class OverlayService : Service() {
 
     private fun setExpanded(value: Boolean) {
         expanded = value
-        statusView?.visibility = if (expanded) View.VISIBLE else View.GONE
-        overlayRoot?.getChildAt(1)?.visibility = if (expanded) View.VISIBLE else View.GONE
+        val speed = ImageOverlayPrefs.getAnimSpeed(this).coerceIn(0.4f, 2.5f)
+        val dur = (280f / speed).toLong().coerceIn(90L, 750L)
+        val interp = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        val controls = overlayRoot?.getChildAt(1)
+        if (expanded) {
+            statusView?.apply {
+                visibility = View.VISIBLE
+                alpha = 0f
+                scaleX = 0.84f
+                scaleY = 0.84f
+                animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(dur).setInterpolator(interp).start()
+            }
+            controls?.apply {
+                visibility = View.VISIBLE
+                alpha = 0f
+                pivotX = 0f
+                scaleX = 0.65f
+                scaleY = 0.72f
+                translationX = -dp(12).toFloat()
+                animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(dur).setInterpolator(interp).start()
+            }
+        } else {
+            controls?.animate()?.alpha(0f)?.scaleX(0.7f)?.scaleY(0.7f)?.setDuration((dur * 0.7f).toLong())?.withEndAction {
+                if (!expanded) controls.visibility = View.GONE
+            }?.start()
+            if (!(llmClient.getSavedShowActionPill() && AgentStateBus.state.value.isRunning)) {
+                statusView?.visibility = View.GONE
+            }
+        }
     }
 
     private fun attachAnnotationOverlay() {
