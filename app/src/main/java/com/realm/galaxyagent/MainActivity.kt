@@ -183,6 +183,7 @@ class MainActivity : FragmentActivity() {
     private var receiverRegistered = false
     private val resumeTick = mutableIntStateOf(0)
     private val triggerCommand = mutableStateOf<String?>(null)
+    private val sharedYtLink = mutableStateOf<String?>(null)
     private val appUnlocked = mutableStateOf(true)
     private var wentToBackground = false
 
@@ -217,7 +218,9 @@ class MainActivity : FragmentActivity() {
                 GalaxyAgentScreen(
                     resumeTick = resumeTick.intValue,
                     incomingCommand = triggerCommand.value,
-                    onConsumeIncoming = { triggerCommand.value = null }
+                    onConsumeIncoming = { triggerCommand.value = null },
+                    incomingSharedYt = sharedYtLink.value,
+                    onConsumeSharedYt = { sharedYtLink.value = null }
                 )
             }
         }
@@ -259,9 +262,21 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == "com.realm.galaxyagent.ACTION_TRIGGER") {
-            val cmd = intent.getStringExtra("command")?.trim()
-            if (!cmd.isNullOrEmpty()) triggerCommand.value = cmd
+        if (intent == null) return
+        when (intent.action) {
+            "com.realm.galaxyagent.ACTION_TRIGGER" -> {
+                val cmd = intent.getStringExtra("command")?.trim()
+                if (!cmd.isNullOrEmpty()) triggerCommand.value = cmd
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                    val ytUrl = GoogleServicesHelper.extractYouTubeUrl(shared)
+                    if (!ytUrl.isNullOrBlank()) {
+                        sharedYtLink.value = ytUrl
+                    }
+                }
+            }
         }
     }
 
@@ -270,7 +285,9 @@ class MainActivity : FragmentActivity() {
     fun GalaxyAgentScreen(
         resumeTick: Int,
         incomingCommand: String?,
-        onConsumeIncoming: () -> Unit
+        onConsumeIncoming: () -> Unit,
+        incomingSharedYt: String? = null,
+        onConsumeSharedYt: () -> Unit = {}
     ) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
@@ -888,6 +905,36 @@ class MainActivity : FragmentActivity() {
                 commandInput = incomingCommand
                 onConsumeIncoming()
                 executeCommand(incomingCommand)
+            }
+        }
+
+        LaunchedEffect(incomingSharedYt) {
+            if (!incomingSharedYt.isNullOrBlank()) {
+                val rawUrl = incomingSharedYt
+                onConsumeSharedYt()
+                goToTab(AppTab.SETTINGS)
+                settingsPage = SettingsPage.GOOGLE_FEEDS
+                feedPreview = "Adding shared YouTube link..."
+                val (ok, msg) = GoogleServicesHelper.addSharedYouTubeLink(context, rawUrl)
+                ytChannels = GoogleServicesHelper.getSavedChannels(context)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                appendLog(msg)
+                if (ok) {
+                    val (vids, errs) = GoogleServicesHelper.fetchYouTubeSubscriptionsDetailed(context)
+                    feedPreview = buildString {
+                        append("✓ ").append(msg)
+                        if (vids.isNotEmpty()) {
+                            append("\n\nLatest videos:\n")
+                            append(vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n"))
+                        }
+                        if (errs.isNotEmpty()) {
+                            append("\n\nIssues:\n• ")
+                            append(errs.joinToString("\n• "))
+                        }
+                    }
+                } else {
+                    feedPreview = "✗ $msg"
+                }
             }
         }
 
@@ -3823,7 +3870,7 @@ class MainActivity : FragmentActivity() {
                                 SettingsSectionHeader("▶", "YouTube Feed (Super Easy)")
                                 FrostedSurfaceCard(accentColor = FrostedTokens.RedAccent, lightweight = lightweightGlass, revealIndex = 2) {
                                     Text(
-                                        "How to add any channel in 10 seconds:\n1. Just type the channel's @handle (like @MKBHD) — OR paste its link.\n2. Or tap any starter button below.\n3. Ask \"what's new on YouTube\" anytime!",
+                                        "How to add any channel in 5 seconds:\n• In YouTube, tap Share → Galaxy Agent on ANY channel OR video!\n• Or type an @handle (like @MKBHD) or paste a link.\n• Or tap a starter button below.",
                                         color = FrostedTokens.TextMuted,
                                         fontSize = 11.sp
                                     )
@@ -3849,10 +3896,20 @@ class MainActivity : FragmentActivity() {
                                         shape = RoundedCornerShape(14.dp),
                                         onClick = {
                                             scope.launch {
-                                                feedPreview = "Fetching latest videos from your channels..."
-                                                val vids = GoogleServicesHelper.fetchYouTubeSubscriptions(context)
-                                                feedPreview = if (vids.isEmpty()) "Could not load videos yet. Try tapping + @MKBHD above or check internet."
-                                                else vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n")
+                                                feedPreview = "Resolving channels & fetching latest videos..."
+                                                val (vids, errs) = GoogleServicesHelper.fetchYouTubeSubscriptionsDetailed(context)
+                                                feedPreview = buildString {
+                                                    if (vids.isNotEmpty()) {
+                                                        append(vids.take(8).mapIndexed { i, it -> "${i + 1}. ${it.title} — ${it.source}" }.joinToString("\n"))
+                                                    } else {
+                                                        append("No videos loaded yet.")
+                                                    }
+                                                    if (errs.isNotEmpty()) {
+                                                        if (isNotEmpty()) append("\n\n")
+                                                        append("Issues:\n• ")
+                                                        append(errs.joinToString("\n• "))
+                                                    }
+                                                }
                                             }
                                         }
                                     ) { Text("Load Latest Videos", color = FrostedTokens.CyanAccent, fontSize = 11.sp) }
